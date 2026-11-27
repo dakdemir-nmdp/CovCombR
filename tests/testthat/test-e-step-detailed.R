@@ -95,7 +95,7 @@ test_that(".e_step_k() conditional expectation formula for E[W_MO|W_OO]", {
 })
 
 test_that(".e_step_k() conditional expectation formula for E[W_MM|W_OO]", {
-  # E[W_MM | W_OO] = (nu - p_O) * Delta_k + B_k * W_OO * B_k^T
+  # E[W_MM | W_OO] = nu * Delta_k + B_k * W_OO * B_k^T
   set.seed(204)
   p <- 4
   sigma <- diag(p) + 0.5
@@ -117,9 +117,8 @@ test_that(".e_step_k() conditional expectation formula for E[W_MM|W_OO]", {
   B_k <- Sigma_MO %*% solve(Sigma_OO + diag(1e-10, length(O_k)))
   Delta_k <- Sigma_MM - B_k %*% t(Sigma_MO)
 
-  # Correct formula: (nu - p_O) * Delta_k + B_k * W_OO * B_k^T
-  p_O <- length(O_k)
-  E_W_MM_expected <- (nu - p_O) * Delta_k + B_k %*% W_k %*% t(B_k)
+  # nu * Delta_k: see test-estep-expectation.R for the unbiasedness check
+  E_W_MM_expected <- nu * Delta_k + B_k %*% W_k %*% t(B_k)
   E_W_MM_actual <- W_tilde[M_k, M_k]
 
   expect_equal(E_W_MM_actual, E_W_MM_expected, tolerance = 1e-6)

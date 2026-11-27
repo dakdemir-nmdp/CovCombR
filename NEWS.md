@@ -1,3 +1,13 @@
+# CovCombR 1.7.1
+
+## Bug fixes
+
+* The E-step used `(nu_k - p_O) * Delta` for the conditional expectation of the
+  missing block; the correct value is `nu_k * Delta` (as in Akdemir et al. 2023,
+  eq. 2). The error biased missing-block variances downwards and could make the
+  observed-data log-likelihood decrease between iterations.
+* `fit_covcomb(n_factors = "free")` no longer errors.
+
 # CovCombR 1.7.0
 
 ## Identifiability reporting

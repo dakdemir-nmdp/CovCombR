@@ -145,10 +145,9 @@ test_that("E-step conditional expectations are correct", {
   W_MM_true <- W_full[M_k, M_k]
   
   # Theoretical conditional expectation
-  # Corrected formula: conditional Wishart has (nu - p_O) degrees of freedom
-  # Reference: Anderson (2003), Theorem 7.3.4
-  p_O <- length(O_k)
-  E_W_MM_theory <- (nu - p_O) * Delta_k + B_k %*% W_OO %*% t(B_k)
+  # nu, not nu - p_O: W_{MM.O} contributes (nu - p_O) * Delta (Anderson 2003,
+  # Theorem 7.3.4) and E[W_MO W_OO^{-1} W_OM] contributes another p_O * Delta.
+  E_W_MM_theory <- nu * Delta_k + B_k %*% W_OO %*% t(B_k)
   
   # Compute using our E-step
   s <- list(

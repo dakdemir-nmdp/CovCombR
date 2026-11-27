@@ -415,6 +415,7 @@ fit_covcomb <- function(S_list, nu,
                         se_method = "plugin",
                         n_factors = "auto") {
   call <- match.call()
+  if (identical(n_factors, "free")) n_factors <- NULL
 
   scale_method <- match.arg(scale_method, c("none", "estimate"))
   alpha_normalization <- match.arg(alpha_normalization, c("geometric", "arithmetic"))
@@ -1024,7 +1025,9 @@ fit_covcomb <- function(S_list, nu,
 
   E_W_OO <- W_k
   E_W_MO <- B_k %*% W_k
-  E_W_MM <- (nu_k - p_O) * alpha_k * Delta_k + B_k %*% W_k %*% t(B_k)
+  # nu_k, not nu_k - p_O: the Schur complement contributes (nu_k - p_O) * Delta
+  # and the regression term W_MO W_OO^{-1} W_OM contributes another p_O * Delta.
+  E_W_MM <- nu_k * alpha_k * Delta_k + B_k %*% W_k %*% t(B_k)
 
   W_tilde <- matrix(0, p, p)
   W_tilde[O_k, O_k] <- E_W_OO

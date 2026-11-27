@@ -1,7 +1,7 @@
 # CovCombR: Combining Incomplete Genomic Relationship Matrices via Factor-Analytic EM
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-1.6.0-blue)](https://github.com/dakdemir-nmdp/CovCombR)
+[![Version](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/dakdemir-nmdp/CovCombR)
 [![R](https://img.shields.io/badge/R-%3E%3D4.0.0-blue)](https://www.r-project.org/)
 
 ## Overview
@@ -379,7 +379,7 @@ If you use CovCombR in your research, please cite:
 
 ```
 Akdemir, D. (2025). CovCombR: Combining Incomplete Covariance Matrices
-with Factor-Analytic EM. R package version 1.6.0.
+with Factor-Analytic EM. R package version 1.7.1.
 https://github.com/dakdemir-nmdp/CovCombR
 ```
 
