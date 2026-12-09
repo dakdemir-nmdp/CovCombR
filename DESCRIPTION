@@ -2,23 +2,23 @@ Package: CovCombR
 Type: Package
 Title: Factor-Analytic EM for Combining Incomplete Covariance and Genomic
     Relationship Matrices
-Version: 1.7.1
-Date: 2026-11-27
+Version: 1.8.0
+Date: 2026-11-30
 Authors@R: person("Deniz", "Akdemir",
     email = "dakdemir@nmdp.org",
     role = c("aut", "cre"))
 Description: Combines incomplete covariance matrices and genomic relationship
-    matrices (GRMs) from multiple studies into a single, complete estimate using
-    the Expectation-Maximization (EM) algorithm. The core feature is a
-    factor-analytic (FA) model (Sigma = Lambda Lambda' + Psi) that can predict
-    pairwise relatedness for individuals that were never jointly observed, by
-    leveraging shared anchor individuals across cohorts. This is particularly
-    useful for multi-platform genotyping scenarios where cohorts are genotyped on
-    different SNP chips with partial individual overlap. Also supports an
-    unconstrained (free) Wishart EM model, heterogeneous scale estimation, and
-    standard errors via plugin, bootstrap, or supplemented EM methods.
-    Numerical stability is ensured through Cholesky decompositions, ridge
-    regularisation, and positive-definiteness projection.
+    matrices (GRMs) from multiple studies into a single estimate by maximum
+    likelihood, using an Expectation-Maximization (EM) algorithm for the Wishart
+    model (Akdemir et al. 2023 <doi:10.3390/axioms12020161>). Supports an
+    unconstrained model and a factor-analytic model (Sigma = Lambda Lambda' +
+    Psi). Under the unconstrained model, the covariance of a pair never observed
+    in the same study is not determined by the data and is returned as NA. Under
+    a factor model such pairs are determined only for some designs (for example,
+    studies of at least 2k + 1 variables joined by overlaps of at least k);
+    identifiability_report() checks the design. Also estimates study-specific
+    scale factors and gives standard errors from the expected information,
+    plug-in, or bootstrap methods.
 License: MIT + file LICENSE
 Encoding: UTF-8
 LazyData: true

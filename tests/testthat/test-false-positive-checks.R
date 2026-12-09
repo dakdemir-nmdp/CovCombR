@@ -428,7 +428,8 @@ test_that("Positive definiteness projection actually modifies matrix", {
   
   # Check that all eigenvalues are >= 1e-6
   eig_fixed <- eigen(A_fixed, symmetric = TRUE)$values
-  expect_true(all(eig_fixed >= 1e-6 - 1e-10))  # Allow tiny numerical error
+  # Floor is min_eigen x mean(|diag(A)|) since the P4 audit (2026-11-29)
+  expect_true(all(eig_fixed >= 1e-6 * mean(diag(A_bad)) - 1e-10))  # Allow tiny numerical error
   
   # Matrix should have changed
   expect_gt(norm(A_fixed - A_bad, "F"), 1e-8)
@@ -511,7 +512,8 @@ test_that("Initialization method actually affects starting point", {
     n_factors = NULL,
     init_sigma = "identity",
     control = list(max_iter = 1),
-    se_method = "none"
+    se_method = "none",
+    unobserved = "start"  # compares start-determined entries
   )
 
   fit_avg <- fit_covcomb(
@@ -520,7 +522,8 @@ test_that("Initialization method actually affects starting point", {
     n_factors = NULL,
     init_sigma = "avg_padded",
     control = list(max_iter = 1),
-    se_method = "none"
+    se_method = "none",
+    unobserved = "start"  # compares start-determined entries
   )
   
   # After just 1 iteration, results should differ

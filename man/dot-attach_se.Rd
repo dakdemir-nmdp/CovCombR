@@ -15,7 +15,8 @@
   control,
   ctrl,
   coverage_mat,
-  n_factors = NULL
+  n_factors = NULL,
+  ident = NULL
 )
 }
 \arguments{
@@ -23,13 +24,21 @@
 least \code{Sigma_hat}, \code{alpha_hat}, \code{S_hat_scale}).}
 
 \item{se_method}{Standard error method: \code{"none"}, \code{"plugin"} (default),
-\code{"bootstrap"}, or \code{"sem"} (experimental).}
+\code{"information"} (free model; exact expected information),
+\code{"bootstrap"}, or \code{"sem"} (deprecated; use \code{"information"}). Entries the design does not identify
+(never-observed pairs in the free model; for factor models, entries not
+determined by the co-observed ones) get \code{NA} under every method.}
 
 \item{S_list}{Named list of sample covariance matrices (e.g., from \code{cov(X)}).
 Each matrix is a principal submatrix with row/column names identifying observed variables.}
 
-\item{nu}{Named numeric vector of degrees of freedom (sample sizes) for each sample.
-Must be at least the number of observed variables for each corresponding sample.}
+\item{nu}{Named numeric vector of degrees of freedom for each sample (for a sample
+covariance matrix, the sample size minus 1). A single sample may have fewer degrees of
+freedom than variables (a singular input); what matters is that, for each sample's
+variable set, the total \code{nu} of the samples observing all of it is at least its
+size (the fit warns otherwise). Estimates, standard errors and model choice depend on
+\code{nu}; for inputs without an exact value (e.g. genomic relationship matrices),
+check how results change with it.}
 
 \item{scale_method}{Scaling method: \code{"none"} (default) or \code{"estimate"}}
 
@@ -44,7 +53,11 @@ Must be at least the number of observed variables for each corresponding sample.
 This parameter is ignored when \code{scale_method = "none"}.}
 
 \item{init_sigma}{Initial covariance matrix or initialization method
-(\code{"avg_padded"} or \code{"identity"})}
+(\code{"avg_padded"} or \code{"identity"})
+A matrix with dimnames is matched to the variables by name; an unnamed
+matrix is taken in the order of the sorted variable names (the order of
+\code{Sigma_hat}). Under the free model, entries for pairs never observed
+together keep values determined by this start.}
 
 \item{control}{List of control parameters:
 \itemize{
@@ -52,6 +65,11 @@ This parameter is ignored when \code{scale_method = "none"}.}
   \item \code{tol}: Convergence tolerance (default: 1e-7)
   \item \code{ridge}: Ridge parameter for stability (default: 1e-8)
   \item \code{min_eigen}: Minimum eigenvalue threshold (default: 1e-10)
+  \item \code{overlap_tol}: Factor models: smallest ratio of the \eqn{k}-th to
+    the first singular value of the fitted loadings of a study or of an overlap
+    for it to count in the identification check (default: 1e-6, numerical rank
+    deficiency only; a warning is given when the smallest ratio used is below 0.1); see
+    \code{\link{identifiability_report}}
   \item \code{bootstrap}: Optional list controlling bootstrap SE computation with elements:
     \itemize{
       \item \code{B}: Number of bootstrap replicates (default: 200)

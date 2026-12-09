@@ -36,13 +36,13 @@ In many scientific applications, we collect covariance or correlation data acros
 3. **Loss of information** from discarding incomplete observations
 4. **Unidentified parameters** when variable pairs are never jointly observed
 
-The CovCombR package solves this using a principled Wishart EM framework. The key addition in version 1.6+ is a **factor-model parameterization** that extends identifiability to variable pairs that are never directly observed together.
+The CovCombR package fits a Wishart model by EM. A **factor-model parameterization** can determine some covariances between variables never observed together, under conditions on the number of factors and on how the studies overlap (see Identifiability).
 
 ## Mathematical Setup
 
 We observe $K$ independent sample covariance matrices, each over a subset of $p$ total variables:
 
-$$\mathbf{S}_k \sim \text{Wishart}\!\left(\nu_k,\, (\alpha_k\,\boldsymbol{\Sigma})[\mathcal{O}_k,\mathcal{O}_k]\right), \quad k = 1, \ldots, K$$
+$$\mathbf{W}_k = \nu_k \mathbf{S}_k \sim \text{Wishart}\!\left(\nu_k,\, (\alpha_k\,\boldsymbol{\Sigma})[\mathcal{O}_k,\mathcal{O}_k]\right), \quad k = 1, \ldots, K$$
 
 where $\mathcal{O}_k \subset \{1,\ldots,p\}$ is the set of observed variables in study $k$, $\nu_k$ is the degrees of freedom, $\alpha_k > 0$ is a study-specific scale factor, and $\boldsymbol{\Sigma} \in \mathbb{R}^{p \times p}$ is the common per-df covariance to be estimated.
 
@@ -56,7 +56,7 @@ $$\mathcal{L}(\boldsymbol{\Sigma}, \{\alpha_k\} \mid \{\mathbf{S}_k\}) = \sum_{k
 
 ## The Free-$\boldsymbol{\Sigma}$ Model
 
-When $\boldsymbol{\Sigma}$ is unconstrained (free), the entry $\sigma_{ij}$ appears in the likelihood only when variables $i$ and $j$ are **jointly observed in at least one study**. If the pair $(i,j)$ is never observed together, $\sigma_{ij}$ is absent from the likelihood: the EM finds a fixed point, but that fixed point depends entirely on initialization. Different starting values give different answers. The parameter is **not identified**.
+When $\boldsymbol{\Sigma}$ is unconstrained (free), the entry $\sigma_{ij}$ appears in the likelihood only when variables $i$ and $j$ are **jointly observed in at least one study**. If the pair $(i,j)$ is never observed together, the likelihood does not depend on $\sigma_{ij}$ (within the positive definite matrices): it is **not identified**, and any value in an interval fits equally well. `fit_covcomb()` returns `NA` there by default (`unobserved = "na"`); `unobserved = "maxdet"` gives the maximum-determinant completion, which assumes the two variables are conditionally independent given the others; `unobserved = "start"` keeps the value the iteration leaves from the starting matrix.
 
 The observation pattern can be represented as a graph $G$ where vertices are variables and edges connect pairs jointly observed in at least one study. The free-$\boldsymbol{\Sigma}$ model is fully identified if and only if $G$ is the **complete graph** (every pair is an edge).
 
@@ -70,17 +70,14 @@ where $\boldsymbol{\Lambda} \in \mathbb{R}^{p \times k}$ holds factor loadings a
 
 $$\sigma_{ij} = \boldsymbol{\Lambda}[i,\cdot]\cdot\boldsymbol{\Lambda}[j,\cdot], \qquad i \neq j$$
 
-The crucial insight: $\boldsymbol{\Lambda}[i,\cdot]$ is determined by the studies that observe variable $i$ alongside other variables; $\boldsymbol{\Lambda}[j,\cdot]$ is determined by the studies that observe $j$. If variables $\{i, a, b\}$ appear together in one study and variables $\{j, a, b\}$ appear together in another, both loading vectors are identified through the shared anchors $a, b$. Then $\sigma_{ij} = \boldsymbol{\Lambda}[i,\cdot]\cdot\boldsymbol{\Lambda}[j,\cdot]$ is identified even though $(i,j)$ are never jointly observed.
+The observed entries determine $\sigma_{ij}$ for a never-observed pair only under conditions on $k$ and on the overlaps (all for generic loadings, i.e. no zero loadings):
 
-### Identification condition under the factor model
+- **One factor (exact).** Let $G$ be the graph of jointly observed pairs. A never-observed $\sigma_{ij}$ is identified if and only if $i$ and $j$ are in the same connected component of $G$ and that component contains an odd cycle (any study with three or more variables is one), or $i$ and $j$ lie on opposite sides of a bipartite component. A chain or star made only of pairs does not identify its missing pairs.
+- **$k \ge 2$ factors (sufficient).** Each study with at least $2k+1$ variables determines its own $\boldsymbol{\Lambda}_{O}\boldsymbol{\Lambda}_{O}^\top$ (Anderson and Rubin, 1956). Two such blocks sharing at least $k$ variables whose loadings have rank $k$ are put in the same rotation, and a smaller study sharing $k$ such variables with an identified block gets its new loadings by regression. All pairs inside the resulting group are identified. With an overlap of $k-1$ there are two different solutions with the same fit, which no local (rank) check can detect; with smaller overlaps a continuum.
 
-A $k$-factor model for the chain design (Study 1 observes $\{i, a\}$; Study 2 observes $\{j, a\}$) identifies $\sigma_{ij}$ through the single shared variable $a$, provided $k=1$. With $k$ factors and enough shared variables the condition generalises: there must be at least $k$ variables observed alongside both $i$ and $j$ across the study collection.
+`identifiability_report(S_list, n_factors = k)` gives each never-observed pair a status (identified, not established, not identified), and fitted models carry it in `fit$identifiability$status`. Entries that are not identified are returned as `NA`. Identified entries rest on the factor assumption, not on observation.
 
-**Example (3-variable chain, $k=1$):**
-
-Study 1 observes $(V_1, V_2)$: identifies $\lambda_1 \lambda_2 = \sigma_{12}$.
-Study 2 observes $(V_2, V_3)$: identifies $\lambda_2 \lambda_3 = \sigma_{23}$.
-Predicted: $\sigma_{13} = \lambda_1\lambda_3$, identified through the shared anchor $V_2$.
+**Example (3-variable chain, $k=1$).** Study 1 observes $(V_1, V_2)$, study 2 observes $(V_2, V_3)$. The data determine $\lambda_1\lambda_2 = \sigma_{12}$ and $\lambda_2\lambda_3 = \sigma_{23}$, but replacing $(\lambda_1, \lambda_2, \lambda_3)$ by $(t\lambda_1, \lambda_2/t, t\lambda_3)$ leaves both unchanged and changes $\sigma_{13} = \lambda_1\lambda_3$ by $t^2$; the variances absorb the change for $t$ near 1. So $\sigma_{13}$ is **not** identified. Adding one study of three variables that includes $V_2$ (an odd cycle) identifies it.
 
 ## When the Free Model Is Recovered
 
@@ -88,7 +85,7 @@ The free-$\boldsymbol{\Sigma}$ model is a special case of the factor model when 
 
 $$k_{\max} = \left\lfloor\frac{2p + 1 - \sqrt{8p+1}}{2}\right\rfloor$$
 
-For $p = 5$ this is $k_{\max} = 2$; for $p = 10$ it is $k_{\max} = 6$. Beyond $k_{\max}$ the factor model has at least as many free parameters as $\boldsymbol{\Sigma}$, and AIC/BIC will penalise the additional complexity.
+For $p = 5$ this is $k_{\max} = 2$; for $p = 10$ it is $k_{\max} = 6$. Beyond $k_{\max}$ the factor model has at least as many free parameters as $\boldsymbol{\Sigma}$. $k_{\max}$ compares parameter counts for complete data; it says nothing about identification under a given missing pattern.
 
 ## Automatic Model Selection (`n_factors = "auto"`)
 
@@ -96,15 +93,11 @@ The default behaviour fits models for $k = 1, 2, \ldots, k_{\max}$ and also the 
 
 $$\text{BIC}(k) = -2\hat\ell_k + \log\!\left(\textstyle\sum_k \nu_k\right)\cdot d_k$$
 
-where $d_k$ is the number of free parameters:
+where $d_k$ is the number of parameters the design identifies: for the free model, the number of jointly observed entries (variances included); for a $k$-factor model, $p$ plus the rank of the Jacobian of the observed off-diagonal entries with respect to the loadings (at most $pk - k(k-1)/2$); plus $K - c$ scale parameters with `scale_method = "estimate"` ($c$ connected components). With complete data these are the usual counts.
 
-| Model | Free parameters $d$ |
-|-------|---------------------|
-| $k$-factor | $pk - k(k-1)/2 + p$ |
-| Free $\boldsymbol{\Sigma}$ | $p(p+1)/2$ |
-| Either (with scale estimation) | $+\,(K-1)$ for $\{\alpha_k\}$ |
+AIC can be requested instead via `control$ic = "AIC"`. The selected model and a table of all candidates are returned in `fit$ic_table`, which also marks, for each candidate, how many never-observed pairs it does not identify (`n_not_established`, `n_not_identified`); candidates are marked, not excluded.
 
-AIC can be requested instead via `control$ic = "AIC"`. The selected model and a table of all candidates are returned in `fit$ic_table`.
+Two cautions. The likelihood scales with $\nu$: with a common $\nu$ for all studies, doubling it doubles every log-likelihood difference, so the selected $k$ depends on the $\nu$ supplied, and AIC/BIC cannot be compared across different $\nu$. When $\nu$ is uncertain (for example for genomic relationship matrices), report how the choice depends on it. And BIC recovers $k$ only when $\nu$ is right and the candidate is identified by the design.
 
 # The Wishart EM Algorithm
 
@@ -112,18 +105,20 @@ AIC can be requested instead via `control$ic = "AIC"`. The selected model and a 
 
 The E-step exploits the partitioned Wishart conditional distribution. When $\mathbf{W} \sim \text{Wishart}(\nu, \boldsymbol{\Sigma})$ and we partition into observed ($O_k$) and missing ($M_k$) blocks:
 
+The conditional expectations of the completed $\mathbf{W}_k$ (scale matrix $\alpha_k\boldsymbol{\Sigma}$) given its observed block $\nu_k\mathbf{S}_k$ are:
+
 **Observed block (deterministic):**
-$$\mathbb{E}[\mathbf{W}_k[\mathcal{O}_k,\mathcal{O}_k] \mid \mathbf{S}_k] = \mathbf{S}_k$$
+$$\mathbb{E}[\mathbf{W}_k[\mathcal{O}_k,\mathcal{O}_k] \mid \mathbf{S}_k] = \nu_k\mathbf{S}_k$$
 
 **Off-diagonal blocks:**
-$$\mathbb{E}[\mathbf{W}_k[\mathcal{M}_k,\mathcal{O}_k] \mid \mathbf{S}_k] = \mathbf{B}_k\,\mathbf{S}_k,
+$$\mathbb{E}[\mathbf{W}_k[\mathcal{M}_k,\mathcal{O}_k] \mid \mathbf{S}_k] = \mathbf{B}_k\,\nu_k\mathbf{S}_k,
 \qquad \mathbf{B}_k = \boldsymbol{\Sigma}_{M_kO_k}\,\boldsymbol{\Sigma}_{O_kO_k}^{-1}$$
 
 **Missing block:**
 $$\mathbb{E}[\mathbf{W}_k[\mathcal{M}_k,\mathcal{M}_k] \mid \mathbf{S}_k]
-  = (\nu_k - p_{O_k})\,\alpha_k\,\boldsymbol{\Delta}_k + \mathbf{B}_k\,\mathbf{S}_k\,\mathbf{B}_k^\top$$
+  = \nu_k\,\alpha_k\,\boldsymbol{\Delta}_k + \mathbf{B}_k\,\nu_k\mathbf{S}_k\,\mathbf{B}_k^\top$$
 
-where $\boldsymbol{\Delta}_k = \boldsymbol{\Sigma}_{M_kM_k} - \mathbf{B}_k\,\boldsymbol{\Sigma}_{O_kM_k}$ is the Schur complement and $p_{O_k} = |\mathcal{O}_k|$.
+where $\boldsymbol{\Delta}_k = \boldsymbol{\Sigma}_{M_kM_k} - \mathbf{B}_k\,\boldsymbol{\Sigma}_{O_kM_k}$ is the Schur complement and $p_{O_k} = |\mathcal{O}_k|$. The Schur complement block has conditional mean $(\nu_k - p_{O_k})\,\alpha_k\boldsymbol{\Delta}_k$ and the regression term contributes a further $p_{O_k}\,\alpha_k\boldsymbol{\Delta}_k$, so the total weight on $\alpha_k\boldsymbol{\Delta}_k$ is $\nu_k$. Versions before 1.7.1 used $\nu_k - p_{O_k}$.
 
 This E-step is **identical** for both the free-$\boldsymbol{\Sigma}$ and factor models; it operates on the current $\boldsymbol{\Sigma} = \boldsymbol{\Lambda}\boldsymbol{\Lambda}^\top + \boldsymbol{\Psi}$ without any change.
 
@@ -148,54 +143,53 @@ $$\boldsymbol{\Phi} = \left(\boldsymbol{\Lambda}^\top \boldsymbol{\Psi}^{-1}\bol
 $$\boldsymbol{\Lambda}_{\text{new}} = \mathbf{T}\,\boldsymbol{\Phi}^\top \left(\boldsymbol{\Phi}\,\mathbf{T}\,\boldsymbol{\Phi}^\top + \mathbf{I}_k - \boldsymbol{\Phi}\boldsymbol{\Lambda}\right)^{-1}$$
 
 3. Update unique variances:
-$$\boldsymbol{\Psi}_{\text{new}} = \text{diag}\!\left(\mathbf{T} - \boldsymbol{\Lambda}_{\text{new}}\,\boldsymbol{\Phi}\,\mathbf{T}\right), \qquad \psi_i \geq 10^{-8}$$
+$$\boldsymbol{\Psi}_{\text{new}} = \text{diag}\!\left(\mathbf{T} - \boldsymbol{\Lambda}_{\text{new}}\,\boldsymbol{\Phi}\,\mathbf{T}\right), \qquad \psi_i \geq c\,v_i$$
 
-This is a nested EM: the outer loop imputes missing Wishart blocks; the inner loop finds the FA MLE of $(\boldsymbol{\Lambda}, \boldsymbol{\Psi})$ given $\mathbf{T}$.
+where $v_i$ is the pooled observed variance of variable $i$ and $c$ = `control$psi_floor` (default 0.005, the bound used by `stats::factanal`). The bound is relative, so fits are scale equivariant, and fixed across iterations, so the likelihood does not decrease. A $\psi_i$ at the bound is a Heywood case: the fit warns, and estimates there depend on $c$.
+
+This is a nested EM: the outer loop imputes missing Wishart blocks; the inner loop moves $(\boldsymbol{\Lambda}, \boldsymbol{\Psi})$ towards the FA maximum given $\mathbf{T}$ (a generalised EM: every inner step increases the expected complete-data log-likelihood). Factor fits, especially with estimated scales, converge slowly; check `fit$convergence`.
 
 After convergence, $\boldsymbol{\Lambda}$ is rotated to varimax orientation for interpretability ($k > 1$). Rotation does not change $\boldsymbol{\Sigma} = \boldsymbol{\Lambda}\boldsymbol{\Lambda}^\top + \boldsymbol{\Psi}$.
 
 ## Scale Factor Update (`scale_method = "estimate"`)
 
-When study-specific scale factors $\alpha_k$ are estimated, a coordinate-ascent inner loop (up to 25 iterations) alternates between:
+When study-specific scale factors $\alpha_k$ are estimated, each iteration follows the $\boldsymbol{\Sigma}$ update with the $\alpha$ that maximises the observed-data likelihood given $\boldsymbol{\Sigma}$ (an ECME step):
 
-$$\alpha_k^{(t+1)} = \frac{1}{\nu_k p} \,\text{tr}\!\left((\boldsymbol{\Sigma}^{(t+1)})^{-1}\,\tilde{\mathbf{W}}_k\right)$$
+$$\alpha_k = \frac{\text{tr}\!\left(\boldsymbol{\Sigma}_{O_kO_k}^{-1}\,\mathbf{W}_k\right)}{\nu_k\,|\mathcal{O}_k|}$$
 
-subject to a geometric-mean normalisation $\bigl(\prod_k \alpha_k\bigr)^{1/K} = 1$ (default) or arithmetic-mean normalisation $\bar{\alpha} = 1$.
+using the observed $\mathbf{W}_k = \nu_k\mathbf{S}_k$, followed by a geometric-mean normalisation $\bigl(\prod_k \alpha_k\bigr)^{1/K} = 1$ (default) or arithmetic-mean normalisation $\bar{\alpha} = 1$, with $\boldsymbol{\Sigma}$ rescaled so that every $\alpha_k\boldsymbol{\Sigma}_{O_kO_k}$ is unchanged. The same step is used for factor models. The ratios $\alpha_k/\alpha_l$ are identified only when the studies are connected through shared variables; with several components the fit warns.
 
 ## Convergence
 
-Both the free and factor models use the same outer convergence criterion: the relative Frobenius change in $\boldsymbol{\Sigma}$,
-
-$$\frac{\|\boldsymbol{\Sigma}^{(t+1)} - \boldsymbol{\Sigma}^{(t)}\|_F}{\|\boldsymbol{\Sigma}^{(t)}\|_F} < \epsilon,$$
-
-with default $\epsilon = 10^{-7}$ and maximum 500 iterations.
+EM converges linearly, so a small step does not mean the iterate is close to the maximum. With $s_t$ the relative Frobenius step $\|\boldsymbol{\Sigma}^{(t+1)} - \boldsymbol{\Sigma}^{(t)}\|_F / \|\boldsymbol{\Sigma}^{(t)}\|_F$, the rate $r$ is estimated from the last three steps and the remaining distance as $s_t\,r/(1-r)$. The fit stops when both the step and this estimated distance are below $\epsilon$ (default $10^{-7}$, maximum 500 iterations) and warns if it did not converge; `fit$convergence` reports the rate and the estimated distance.
 
 # Standard Errors
 
-Three methods are available (see `vignette("standard-errors")` for practical guidance):
+See `vignette("standard-errors")` for practical guidance.
 
-| Method | Speed | Accounts for EM uncertainty? | Factor models? |
-|--------|-------|------------------------------|-----------------|
-| **plugin** | Fast | No — anti-conservative for imputed entries | Yes |
-| **bootstrap** | Slow | Yes — parametric Wishart resampling | Yes |
-| **sem** | Medium | Yes — via Meng–Rubin observed information | No — free model only |
+| Method | What it is | Factor models? |
+|--------|------------|----------------|
+| **plugin** (default) | $\sqrt{(\sigma_{ij}^2 + \sigma_{ii}\sigma_{jj}) / n_{ij}}$, with $n_{ij}$ the degrees of freedom of the studies observing both variables | Yes |
+| **information** | Exact: inverse expected information in the identified entries, including the scale factors when estimated | No (free model) |
+| **bootstrap** | Parametric Wishart resampling and refitting | Yes |
+| **sem** | Deprecated; use `information` | No |
 
-For factor-model fits, plugin SEs use the Wishart variance formula with the estimated $\boldsymbol{\Sigma}$ and the per-pair coverage counts; they return `NA` for pairs with zero direct coverage. Bootstrap SEs are valid for all pairs when a factor model is used, because each bootstrap replicate refits the same k-factor model on the simulated data. `se_method = "sem"` is only supported for the free-$\boldsymbol{\Sigma}$ model (`n_factors = NULL`); the log-Cholesky-based observed-information derivation has not been extended to the constrained factor parameterisation, and `fit_covcomb()` raises an error if SEM is requested together with a factor model.
+With fixed scales the plug-in SE is an **upper bound** on the exact one (it ignores the information other studies carry through the imputation), and it is exact with complete data. With `scale_method = "estimate"` it ignores the uncertainty in the scale factors and can be too small; use `information`. Every method returns `NA` for entries the design does not identify (never-observed pairs in the free model; entries with status "not identified" in a factor model). Under a factor model, identified never-observed entries get standard errors only through the bootstrap, and these are valid only if the factor model holds.
 
 # Parameter Counts and AIC/BIC
 
-The observed-data log-likelihood is identical across models — it is always the Wishart log-likelihood evaluated at the current $\boldsymbol{\Sigma}$ (regardless of how $\boldsymbol{\Sigma}$ is parameterised). AIC and BIC differ only in the parameter count $d$:
+The observed-data log-likelihood is identical across models — it is always the Wishart log-likelihood evaluated at the current $\boldsymbol{\Sigma}$ (regardless of how $\boldsymbol{\Sigma}$ is parameterised). For studies without a Wishart density ($\nu_k \le |\mathcal{O}_k| - 1$, or a singular $\mathbf{S}_k$) only the parameter-dependent part is used; differences between models fitted to the same data are unaffected. AIC and BIC differ only in the identified parameter count $d$:
 
 $$\text{AIC} = -2\hat\ell + 2d, \qquad \text{BIC} = -2\hat\ell + d\log n, \quad n = \sum_k \nu_k$$
 
-The functions `compute_aic(fit)` and `compute_bic(fit, nu)` automatically detect whether the fit used a factor model (`fit$model == "factor"`) and apply the correct count.
+The functions `compute_aic(fit)` and `compute_bic(fit, nu)` use the count stored in the fit. `compare_models()` reports the model favoured by the chosen criterion; a likelihood-ratio p-value is given only for nested pairs where it is valid.
 
 # Implementation Notes
 
-- **Cholesky inversion:** All matrix inversions use `chol2inv(chol(A))` with adaptive ridge padding ($\lambda = 10^{-8}$ default, escalated on failure).
-- **Positive-definiteness projection:** After each outer EM iteration, $\boldsymbol{\Sigma}$ is projected to the PD cone by flooring eigenvalues at $10^{-10}$.
+- **Cholesky inversion:** Matrix inversions use `chol2inv(chol(A))`. A ridge is added only when $\mathbf{A}$ is numerically singular, relative to its scale (mean diagonal times `control$ridge`) and increased tenfold per attempt.
+- **Positive-definiteness projection:** After each outer EM iteration, eigenvalues of $\boldsymbol{\Sigma}$ below `control$min_eigen` times its mean diagonal are raised to that floor; the fit warns if this happens at the end.
 - **Symmetry enforcement:** $\tilde{\mathbf{W}}_k$ is symmetrised after the E-step; $\boldsymbol{\Sigma}$ is symmetrised after each M-step.
-- **Factor initialisation:** Starting loadings are the top-$k$ eigenvectors of the initial $\boldsymbol{\Sigma}$ scaled by $\sqrt{\lambda_i}$; unique variances are initialised as $\psi_i = \max(\sigma_{ii} - \|\boldsymbol{\Lambda}[i,\cdot]\|^2, 10^{-8})$.
+- **Factor initialisation:** Starting loadings are the top-$k$ eigenvectors of the initial $\boldsymbol{\Sigma}$ scaled by $\sqrt{\lambda_i}$; unique variances are initialised as $\psi_i = \max(\sigma_{ii} - \|\boldsymbol{\Lambda}[i,\cdot]\|^2,\; \max(0.01, c)\,\sigma_{ii},\; c\,v_i)$. For factor fits with never-observed pairs, the fit is repeated from four random starts (`control$n_check_starts`) and entries that differ between starts with equal likelihood are reported in `fit$start_check`.
 
 # References
 
@@ -216,8 +210,6 @@ Anderson, T. W., & Rubin, H. (1956). Statistical inference in factor analysis. *
 Anderson, T. W. (2003). *An Introduction to Multivariate Statistical Analysis* (3rd ed.). Wiley.
 
 ## Standard Errors
-
-Meng, X. L., & Rubin, D. B. (1991). Using EM to obtain asymptotic variance-covariance matrices: The SEM algorithm. *Journal of the American Statistical Association*, 86(416), 899–909.
 
 Louis, T. A. (1982). Finding the observed information matrix when using the EM algorithm. *Journal of the Royal Statistical Society, Series B*, 44(2), 226–233.
 

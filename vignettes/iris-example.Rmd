@@ -38,7 +38,14 @@ Suppose three studies each measure a different pair of iris variables:
 - Study 2: Sepal.Length and Petal.Length
 - Study 3: Sepal.Width and Petal.Width
 
-The pairs (Sepal.Width, Petal.Length), (Petal.Length, Petal.Width), and (Sepal.Length, Petal.Width) are never jointly observed. With the **free-Σ model** those covariances would be unidentified. With the **factor model** they can be recovered through shared relationships across the overlapping variables — which is why CovCombR defaults to automatic factor-model selection.
+The pairs (Sepal.Width, Petal.Length), (Petal.Length, Petal.Width), and (Sepal.Length, Petal.Width) are never jointly observed. With the **free-Σ model** those covariances are not identified. A **factor model** can identify some of them, depending on the design. Here every study observes a pair, and the pairs form a chain S.L–S.W, S.L–P.L, S.W–P.W with no odd cycle: under one factor only the pair whose ends lie on opposite sides of the chain (P.L, P.W) is identified, and the other two are not. `identifiability_report()` shows this before any fitting:
+
+```{r report}
+library(CovCombR)
+mk <- function(v) { m <- diag(2); dimnames(m) <- list(v, v); m }
+identifiability_report(list(Study1 = mk(c("S.L", "S.W")), Study2 = mk(c("S.L", "P.L")),
+                            Study3 = mk(c("S.W", "P.W"))), n_factors = 1L)
+```
 
 ## Example with Iris Data
 
@@ -70,7 +77,7 @@ The missing covariances (Sepal.Width–Petal.Length, Petal.Length–Petal.Width,
 
 ### Fit the Model
 
-The default `n_factors = "auto"` automatically selects an appropriate factor model and returns the selected fit alongside a table of all candidates.
+The default `n_factors = "auto"` compares factor models with the free model by BIC and returns the selected fit alongside a table of all candidates.
 
 ```{r fit_model}
 nu <- c(Study1 = 19, Study2 = 24, Study3 = 29)
@@ -83,7 +90,7 @@ fit
 fit$ic_table
 ```
 
-The IC table shows how many factors were tried and why a particular model was selected. The selected model is identifiable even for the variable pairs that were never jointly observed.
+The IC table shows the candidates, their BIC, whether they converged, and how many never-observed pairs each leaves undetermined. Whatever is selected, the two pairs that are not identified are returned as `NA`; the third, if a one-factor model is selected, rests on that model. With degrees of freedom of 19 to 29, the selection itself is uncertain.
 
 ### Combined Covariance Estimate
 
@@ -138,7 +145,7 @@ The algorithm automatically weights studies by their degrees of freedom.
 
 ## Bootstrap Standard Errors
 
-For formal inference — particularly for entries never jointly observed — bootstrap standard errors are recommended.
+Standard errors: here three studies of three variables observe every pair, so the free model identifies everything and needs no factor assumption. With fixed scales, `se_method = "information"` gives exact standard errors and `"plugin"` an upper bound; the bootstrap is shown for comparison.
 
 ```{r bootstrap}
 set.seed(1234)
@@ -163,7 +170,12 @@ round(fit_boot$Sigma_se, 4)
 fit_boot$bootstrap[c("B", "successes", "failures")]
 ```
 
-Bootstrap standard errors account for both sampling variance and EM imputation uncertainty.
+The bootstrap resamples Wishart matrices from the fitted model and refits it, so it includes the information passed between studies by the imputation; here it is within about 10% of the exact (expected-information) standard errors below; the difference reflects Monte Carlo error (B = 100) and the small degrees of freedom.
+
+```{r information_compare}
+fit_info <- fit_covcomb(CovList_boot, nu = nu_boot, n_factors = NULL, se_method = "information")
+round(fit_info$Sigma_se, 4)
+```
 
 ---
 
@@ -173,9 +185,9 @@ The `CovCombR` workflow:
 
 1. Provide sample covariance matrices from each study (as from `cov(X)`)
 2. Specify degrees of freedom (sample size − 1) for each study
-3. Call `fit_covcomb()` — the default `n_factors = "auto"` selects an identifiable model
+3. Check `identifiability_report()` for which never-observed pairs a model can determine, then call `fit_covcomb()`
 4. Use `fit$Sigma_hat` for downstream analysis; `fit$ic_table` to review model selection
-5. Add `se_method = "bootstrap"` for publication-quality uncertainty quantification
+5. Standard errors: `"information"` (free model, exact), `"plugin"` (upper bound with fixed scales), `"bootstrap"` (factor models)
 
 ## References
 

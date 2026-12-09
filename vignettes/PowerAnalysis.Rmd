@@ -17,6 +17,18 @@ vignette: >
 knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
 ```
 
+> **WITHDRAWN (audit, November 2026; not built with the package).** This document's central result
+> is false. Theorem 3.1 (and 8.1) state that, under the free-$\Sigma$ model, a chordal design with
+> fully observed cliques identifies the never-observed entries of $\Sigma$. It does not: by Lemma 1.1
+> the likelihood does not depend on those entries, and any small change of one keeps $\Sigma$
+> positive definite, so they are not identified (any value in an interval fits equally well). The
+> path-distance error and power results describe values the EM leaves from its start, not estimates.
+> Proposition 6.1 is reversed: with fixed scales the plug-in SE is an upper bound on the exact SE. The
+> condition $\nu_k \ge p_k$ (A4, Case 6) is not needed; a pooled condition is. The file is kept for
+> review of its remaining material (`FIX_PLAN.md`, item B6). For identifiability see
+> `vignette("statistical-methods")` and `identifiability_report()`; for standard errors,
+> `vignette("standard-errors")`.
+
 # Introduction
 
 This document provides a formal proof of identifiability for a covariance matrix $\Sigma$ based on observations of its principal submatrices. It establishes that identifiability hinges on the chordality of the observation graph, not just its connectivity. It then analyzes the error, convergence, and bias of the maximum likelihood estimator (MLE), demonstrating that estimation error for unobserved entries scales with the square of the shortest path distance ($d_{ij}^2$) in the graph.
@@ -329,7 +341,7 @@ If direct observation requires $\nu_{\text{direct}} \approx 50$, this path-2 des
 
 The following code demonstrates parametric bootstrap SE estimation for the 3×3 chain example:
 
-```{r eval=TRUE}
+```{r eval=FALSE}
 suppressPackageStartupMessages(library(CovCombR))
 #set.seed(123)
 

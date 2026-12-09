@@ -12,15 +12,21 @@ fit_covcomb(
   init_sigma = "identity",
   control = list(),
   se_method = "plugin",
-  n_factors = "auto"
+  n_factors = "auto",
+  unobserved = "na"
 )
 }
 \arguments{
 \item{S_list}{Named list of sample covariance matrices (e.g., from \code{cov(X)}).
 Each matrix is a principal submatrix with row/column names identifying observed variables.}
 
-\item{nu}{Named numeric vector of degrees of freedom (sample sizes) for each sample.
-Must be at least the number of observed variables for each corresponding sample.}
+\item{nu}{Named numeric vector of degrees of freedom for each sample (for a sample
+covariance matrix, the sample size minus 1). A single sample may have fewer degrees of
+freedom than variables (a singular input); what matters is that, for each sample's
+variable set, the total \code{nu} of the samples observing all of it is at least its
+size (the fit warns otherwise). Estimates, standard errors and model choice depend on
+\code{nu}; for inputs without an exact value (e.g. genomic relationship matrices),
+check how results change with it.}
 
 \item{scale_method}{Scaling method: \code{"none"} (default) or \code{"estimate"}}
 
@@ -35,7 +41,11 @@ Must be at least the number of observed variables for each corresponding sample.
 This parameter is ignored when \code{scale_method = "none"}.}
 
 \item{init_sigma}{Initial covariance matrix or initialization method
-(\code{"avg_padded"} or \code{"identity"})}
+(\code{"avg_padded"} or \code{"identity"})
+A matrix with dimnames is matched to the variables by name; an unnamed
+matrix is taken in the order of the sorted variable names (the order of
+\code{Sigma_hat}). Under the free model, entries for pairs never observed
+together keep values determined by this start.}
 
 \item{control}{List of control parameters:
 \itemize{
@@ -43,6 +53,11 @@ This parameter is ignored when \code{scale_method = "none"}.}
   \item \code{tol}: Convergence tolerance (default: 1e-7)
   \item \code{ridge}: Ridge parameter for stability (default: 1e-8)
   \item \code{min_eigen}: Minimum eigenvalue threshold (default: 1e-10)
+  \item \code{overlap_tol}: Factor models: smallest ratio of the \eqn{k}-th to
+    the first singular value of the fitted loadings of a study or of an overlap
+    for it to count in the identification check (default: 1e-6, numerical rank
+    deficiency only; a warning is given when the smallest ratio used is below 0.1); see
+    \code{\link{identifiability_report}}
   \item \code{bootstrap}: Optional list controlling bootstrap SE computation with elements:
     \itemize{
       \item \code{B}: Number of bootstrap replicates (default: 200)
@@ -60,7 +75,10 @@ This parameter is ignored when \code{scale_method = "none"}.}
 }}
 
 \item{se_method}{Standard error method: \code{"none"}, \code{"plugin"} (default),
-\code{"bootstrap"}, or \code{"sem"} (experimental).}
+\code{"information"} (free model; exact expected information),
+\code{"bootstrap"}, or \code{"sem"} (deprecated; use \code{"information"}). Entries the design does not identify
+(never-observed pairs in the free model; for factor models, entries not
+determined by the co-observed ones) get \code{NA} under every method.}
 
 \item{n_factors}{Number of latent factors for the covariance model. Controls
 how the combined covariance is parameterized:
@@ -72,14 +90,38 @@ how the combined covariance is parameterized:
         are returned. \strong{Recommended for most users.}
   \item Integer \eqn{k \geq 1}: Fit a k-factor model
         \eqn{\Sigma = \Lambda\Lambda^\top + \Psi} with Rubin-Thayer EM.
-        Factor models identify covariances between variables that are never
-        jointly observed in any study, provided they share factors through
-        overlapping variables.
+        A factor model can determine covariances between variables never
+        jointly observed, depending on \eqn{k} and the overlaps: for \eqn{k = 1},
+        when the co-observation graph has an odd cycle (e.g. a study of three
+        variables) in the relevant component; for \eqn{k \ge 2}, for example
+        studies of at least \eqn{2k+1} variables linked by overlaps of at least
+        \eqn{k}. \code{fit$identifiability$status} gives each entry's status;
+        entries "not identified" are \code{NA} (see \code{unobserved}) and
+        a warning lists those "not established".
   \item \code{NULL} or \code{"free"}: Fit the unconstrained free-\eqn{\Sigma}
         model. This is the original CovCombR algorithm. It is only identifiable
         when every variable pair \eqn{(i,j)} is jointly observed in at least
         one study. Use with caution on chain-pattern designs.
+}}
+
+\item{unobserved}{What the free model returns for pairs of variables never
+observed in the same study. The observed-data likelihood does not depend
+on these entries, so the data say nothing about them.
+\itemize{
+  \item \code{"na"} (default): \code{NA} in \code{Sigma_hat},
+        \code{S_hat} and the standard errors.
+  \item \code{"maxdet"}: the maximum-determinant completion of the
+        identified entries. Its precision matrix is zero at these pairs,
+        so it assumes the two variables are conditionally independent
+        given all others. An assumption, not an estimate; standard errors
+        there are \code{NA}.
+  \item \code{"start"}: the values the EM iteration leaves from
+        \code{init_sigma} (behaviour up to 1.7.1). The default identity
+        start shrinks them towards 0. Standard errors there are \code{NA}.
 }
+Factor models: \code{"na"} returns \code{NA} for entries the k-factor model
+does not identify (\code{fit$identifiability$status}); the other two keep
+the fitted value.
 The saturation point (beyond which additional factors add no new parameters
 relative to free-\eqn{\Sigma}) is \eqn{k_{\max} = \lfloor(2p+1-\sqrt{8p+1})/2\rfloor}.}
 }
@@ -88,20 +130,16 @@ Object of class \code{covcomb} containing:
 \item{Sigma_hat}{Estimated combined covariance matrix. This is the primary output,
   at the same scale as the input sample covariances. Use this for downstream analysis
   and prediction, or with \code{Sigma_se} for inference.}
-\item{S_hat}{Rescaled presentation of \code{Sigma_hat}. When \code{scale_method = "none"}
-  or \code{alpha_normalization = "geometric"}, this equals \code{Sigma_hat}. When
-  \code{scale_method = "estimate"} with \code{alpha_normalization = "arithmetic"},
-  this equals \eqn{S\_hat\_scale \times \Sigma_{hat}}. Users should primarily use
-  \code{Sigma_hat} for analysis; \code{S_hat} is provided for compatibility.}
-\item{S_hat_scale}{Scalar rescaling factor applied to Sigma_hat. Equals 1 when
-  \code{scale_method = "none"} or \code{alpha_normalization = "geometric"}.}
+\item{S_hat}{Equal to \code{Sigma_hat} (kept for compatibility). The scale factors are
+  normalised to geometric or arithmetic mean 1, so \code{S_hat_scale} is 1.}
+\item{S_hat_scale}{Always 1 (see \code{S_hat}).}
 \item{alpha_hat}{Scale factors for each input sample. Equals 1 when \code{scale_method != "estimate"}.}
 \item{Sigma_se}{Standard error matrix on the per-df scale (if \code{se_method != "none"}).
   This provides standard errors for \code{Sigma_hat}.}
 \item{S_hat_se}{Standard error matrix on the data scale (if \code{se_method != "none"})}
 \item{bootstrap}{Bootstrap metadata (if \code{se_method = "bootstrap"})}
 \item{bootstrap_samples}{Bootstrap covariance estimates (if \code{retain_samples = TRUE})}
-\item{sem}{SEM diagnostics (if \code{se_method = "sem"}), including:
+\item{sem}{SEM diagnostics (if \code{se_method = "sem"}, deprecated), including:
   \itemize{
     \item \code{I_obs}: Observed information matrix in log-Cholesky parameterization
     \item \code{I_com}: Complete-data information matrix
@@ -127,7 +165,10 @@ Object of class \code{covcomb} containing:
   was fitted.}
 \item{ic_table}{Data frame comparing all candidate models when
   \code{n_factors = "auto"}, with columns \code{n_factors}, \code{loglik},
-  \code{n_params}, \code{AIC}, \code{BIC}, \code{selected}.}
+  \code{n_params}, \code{AIC}, \code{BIC}, \code{converged},
+  \code{n_not_established} and \code{n_not_identified} (never-observed pairs
+  the candidate does not determine; see \code{\link{identifiability_report}}),
+  \code{selected}. Candidates are marked, not excluded.}
 \item{call}{Matched call}
 }
 \description{
@@ -142,69 +183,51 @@ The EM algorithm iterates between:
 }
 
 \strong{Standard Errors:}
+Under every method, entries the design does not identify get \code{NA}: pairs never
+observed together in the free model; for a factor model, never-observed entries not
+determined by the co-observed ones (for example \eqn{\sigma_{13}} in a one-factor fit
+of the chain \{1, 2\}, \{2, 3\}).
 \itemize{
-  \item \code{"plugin"}: Fast, using the closed-form Wishart variance with per-entry
-        coverage weights. \strong{Important:} Plugin SEs assume complete data and
-        only account for sampling variance, not EM imputation uncertainty. They may
-        substantially underestimate true uncertainty for entries with missing data.
-        Returns \code{NA} for entries never jointly observed. Use for exploratory
-        analysis only.
-  \item \code{"bootstrap"}: Parametric bootstrap that simulates new incomplete Wishart
-        samples from the fitted model \code{B} times and refits the EM algorithm for
-        each replicate. Accounts for both sampling variance and imputation uncertainty.
-        \strong{Recommended for formal inference and hypothesis testing.}
-  \item \code{"sem"} (experimental): Supplemented EM method (Meng & Rubin, 1991) that
-        computes asymptotic standard errors using the observed information matrix.
-        Faster than bootstrap but may be less reliable for small samples or weak overlap.
-        Uses log-Cholesky parameterization and finite differences to estimate the EM
-        rate matrix. Returns diagnostic information (condition number, eigenvalues).
-        \strong{Use with caution and validate against bootstrap for critical applications.}
+  \item \code{"plugin"}: closed-form Wishart variance with per-entry coverage
+        weights, \eqn{(\Sigma_{ij}^2 + \Sigma_{ii}\Sigma_{jj}) / N_{ij}}. With the scales
+        fixed this is an upper bound on the asymptotic standard error: exact for
+        completely observed data, conservative with missing data (the pooled
+        estimator it describes is unbiased, and the maximum likelihood estimator is at
+        least as precise). With \code{scale_method = "estimate"} it ignores the
+        uncertainty in the scales and can be too small.
+  \item \code{"information"} (free model): exact expected information of the
+        observed-data likelihood in the jointly observed entries, and in the scales when
+        they are estimated (with the normalisation as a constraint). Closed form; the
+        cost grows with the square of the number of observed entries (limit 5000).
+  \item \code{"bootstrap"}: parametric bootstrap that simulates new incomplete Wishart
+        samples from the fitted model \code{B} times and refits the same model.
+        Replicates that do not converge are kept and counted
+        (\code{fit$bootstrap$not_converged}). Model selection under
+        \code{n_factors = "auto"} is not repeated, so its uncertainty is not included.
+  \item \code{"sem"} (deprecated; use \code{"information"}): Supplemented EM
+        (Meng & Rubin, 1991), observed information from finite differences of the EM
+        map in a log-Cholesky parameterisation.
 }
 
-Built-in bootstrap SEs can be requested with \code{se_method = "bootstrap"}. The algorithm generates
-\code{B} synthetic datasets (default: 200) matching the original missing-pattern structure, refits the EM model for each
-replicate, and reports the empirical standard deviation of the resulting covariance estimates.
-Bootstrap behaviour can be customised through \code{control$bootstrap}; see the argument details.
-
-SEM standard errors can be requested with \code{se_method = "sem"}. This method is experimental
-and provides fast asymptotic approximations. Control parameters can be specified via
-\code{control$sem} with elements \code{h} (finite difference step, default 1e-6) and
-\code{ridge} (regularization, default uses \code{control$ridge}).
+Bootstrap behaviour can be customised through \code{control$bootstrap}; see the
+argument details. SEM controls: \code{control$sem} with \code{h} (finite difference
+step, default 1e-6) and \code{ridge}.
 }
 \section{Standard Error Method Selection}{
 
 
-Choose the appropriate SE method based on your needs:
-
 \describe{
-  \item{\strong{plugin}}{
-    Fast Fisher information-based SEs. \strong{Anti-conservative} for imputed entries.
-    \itemize{
-      \item Use for: Quick diagnostics, large samples (ν >> p)
-      \item Runtime: O(p³)
-      \item Caveat: Underest imates uncertainty for entries with missing data
-      \item Returns NA for never-jointly-observed pairs (honest uncertainty)
-    }
-  }
-  \item{\strong{bootstrap}}{
-    Parametric bootstrap (Wishart resampling). \strong{Most reliable.}
-    \itemize{
-      \item Use for: Publication, formal inference, hypothesis testing
-      \item Runtime: O(B × K × p³). Recommended B = 200
-      \item Accounts for both sampling variance AND imputation uncertainty
-      \item Valid for all entries, including never-observed pairs
-    }
-  }
-  \item{\strong{sem}}{
-    Supplemented EM (Meng & Rubin, 1991). \strong{Experimental.}
-    \itemize{
-      \item Use for: Large problems where bootstrap too slow (p > 100)
-      \item Runtime: O(p⁴) for rate matrix computation
-      \item Must validate against bootstrap on subset
-      \item Check diagnostics: condition number, min eigenvalue
-    }
-  }
+  \item{\strong{plugin} (default)}{Closed form, instant; free and factor models. Upper
+    bound on the exact SE with fixed scales (exact with complete data); can be too small
+    with \code{scale_method = "estimate"}.}
+  \item{\strong{information}}{Exact (expected information), including the scale factors
+    when estimated. Free model only.}
+  \item{\strong{bootstrap}}{Parametric Wishart bootstrap; free and factor models. The only
+    method giving SEs for never-observed entries that a factor model identifies; valid
+    only under the fitted model.}
+  \item{\strong{sem}}{Deprecated; use \code{"information"}.}
 }
+Every method returns \code{NA} for entries the design does not identify.
 
 See \code{vignette("standard-errors")} for detailed comparison and selection guide.
 }
@@ -219,19 +242,14 @@ See \code{vignette("standard-errors")} for detailed comparison and selection gui
   \item \code{$Sigma_se} - Standard errors on Sigma_hat (if \code{se_method != "none"}).
 }
 
-\strong{ALTERNATIVE SCALE PRESENTATION:}
-\itemize{
-  \item \code{$S_hat} - Rescaled version of Sigma_hat. Access via \code{fitted(fit)}.
-  \item When \code{scale_method = "none"}: identical to Sigma_hat
-  \item When \code{scale_method = "estimate"} with \code{alpha_normalization = "geometric"}: identical to Sigma_hat
-  \item When \code{scale_method = "estimate"} with \code{alpha_normalization = "arithmetic"}: rescaled by mean(alpha)
-  \item \code{$S_hat_se} - Standard errors on S_hat (rescaled from Sigma_se).
-}
+\strong{S_hat:} \code{$S_hat} (\code{fitted(fit)}) and \code{$S_hat_se} equal
+\code{Sigma_hat} and \code{Sigma_se}: the scale factors are normalised to mean 1.
 
 \strong{SCALE PARAMETERS (when scale_method = "estimate"):}
 \itemize{
   \item \code{$alpha_hat} - Per-study scale factors showing relative scaling across studies.
   \item Interpretation: Study k's data contributes with scale alpha_k × common Sigma.
+  \item Ratios alpha_k / alpha_l are identified only for studies connected through shared variables.
   \item All equal to 1 when \code{scale_method = "none"}.
   \item Normalized by geometric mean (default) or arithmetic mean.
 }
@@ -274,29 +292,27 @@ dimnames(S3) <- list(var_names[c(1, 3, 5, 7)], var_names[c(1, 3, 5, 7)])
 S_list <- list(sample1 = S1, sample2 = S2, sample3 = S3)
 nu <- c(sample1 = 50, sample2 = 60, sample3 = 55)
 
-# Fit model
-fit <- fit_covcomb(S_list, nu, se_method = "plugin")
+# Which never-observed pairs can a model determine?
+identifiability_report(S_list, n_factors = 1)
+
+# Free model with exact standard errors; never-observed pairs are NA
+fit <- fit_covcomb(S_list, nu, n_factors = NULL, se_method = "information")
 print(fit)
+round(fit$Sigma_hat, 2)
+round(fit$Sigma_se, 3)
 
-# Extract combined covariance estimate (same scale as input sample covariances)
-Sigma_combined <- fit$Sigma_hat # or coef(fit) or fit$S_hat
+# One-factor model: also estimates the never-observed pairs it identifies.
+# (The multi-start check, control$n_check_starts, is switched off here for speed;
+# the report above shows these pairs are identified.)
+fit1 <- fit_covcomb(S_list, nu, n_factors = 1, se_method = "plugin",
+                    control = list(n_check_starts = 0))
+fit1$identifiability$status
 
-# The output is at the same scale as input sample covariances
-# Compare to true population covariance
-print(Sigma_combined)
-print(true_Sigma)
-
-# Standard errors (if requested)
-if (!is.null(fit$Sigma_se)) {
-  print(fit$Sigma_se)
+\donttest{
+# Automatic choice of the number of factors by BIC (fits k = 1, ..., k_max and
+# the free model; slower)
+fit_auto <- fit_covcomb(S_list, nu, se_method = "none")
+fit_auto$ic_table
 }
-
-# Bootstrap standard errors (more accurate, ~100x slower)
-# fit_boot <- fit_covcomb(
-#   S_list, nu,
-#   se_method = "bootstrap",
-#   control = list(bootstrap = list(B = 200, seed = 2025, progress = TRUE))
-# )
-# fit_boot$Sigma_se  # Bootstrap SEs on per-df scale
 
 }

@@ -114,7 +114,9 @@ test_that("compute_aic works correctly", {
 
   # Check that AIC is computed correctly
   ll <- tail(fit$history$log_likelihood, 1)
-  k <- p * (p + 1) / 2
+  # Identified parameters since the P6 audit (2026-11-29): V1 and V4 are never observed
+  # together, so the free model determines p(p+1)/2 - 1 entries.
+  k <- p * (p + 1) / 2 - 1
   expected_aic <- -2 * ll + 2 * k
 
   expect_equal(aic, expected_aic)
@@ -180,7 +182,7 @@ test_that("compute_bic works correctly", {
 
   # Check that BIC is computed correctly
   ll <- tail(fit$history$log_likelihood, 1)
-  k <- p * (p + 1) / 2
+  k <- p * (p + 1) / 2 - 1  # identified parameters (P6 audit): V1-V4 never observed together
   total_nu <- sum(nu_vec)
   expected_bic <- -2 * ll + log(total_nu) * k
 
@@ -299,22 +301,24 @@ test_that("compare_models strength categories are correct", {
   fit3 <- fit
   fit4 <- fit
 
-  # Create fits with known log-likelihood differences
+  # Create fits with known log-likelihood differences. Since the P6 audit (2026-11-29)
+  # strength is graded on the criterion difference; with equal parameter counts
+  # delta BIC = 2 x delta log-likelihood (Kass-Raftery cut-offs 2, 6, 10).
   fit1$history$log_likelihood[nrow(fit1$history)] <- -100
-  fit2$history$log_likelihood[nrow(fit2$history)] <- -101  # diff = 1 (Weak)
+  fit2$history$log_likelihood[nrow(fit2$history)] <- -100.5  # delta BIC = 1 (Weak)
 
   comparison_weak <- compare_models(fit1, fit2)
   expect_equal(comparison_weak$strength, "Weak")
 
-  fit2$history$log_likelihood[nrow(fit2$history)] <- -103  # diff = 3 (Moderate)
+  fit2$history$log_likelihood[nrow(fit2$history)] <- -102  # delta BIC = 4 (Moderate)
   comparison_moderate <- compare_models(fit1, fit2)
   expect_equal(comparison_moderate$strength, "Moderate")
 
-  fit2$history$log_likelihood[nrow(fit2$history)] <- -107  # diff = 7 (Strong)
+  fit2$history$log_likelihood[nrow(fit2$history)] <- -104  # delta BIC = 8 (Strong)
   comparison_strong <- compare_models(fit1, fit2)
   expect_equal(comparison_strong$strength, "Strong")
 
-  fit2$history$log_likelihood[nrow(fit2$history)] <- -115  # diff = 15 (Very strong)
+  fit2$history$log_likelihood[nrow(fit2$history)] <- -107.5  # delta BIC = 15 (Very strong)
   comparison_vstrong <- compare_models(fit1, fit2)
   expect_equal(comparison_vstrong$strength, "Very strong")
 })

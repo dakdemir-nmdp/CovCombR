@@ -34,28 +34,25 @@ library(tidyr)
 
 # CovCombR in One Example
 
-The CovCombR package combines several incomplete covariance matrices (each covering different subsets of variables) into a single, coherent estimate. The default model automatically selects an appropriate factor structure via BIC, which handles cases where some variable pairs are never observed together in the same study.
+The CovCombR package combines several incomplete covariance matrices (each covering different subsets of variables) into a single estimate. The default `n_factors = "auto"` chooses between factor models and the unconstrained model by BIC. Before trusting any value for a pair of variables never observed together, check that the design determines it.
 
 ## The Identifiability Problem
 
-Before fitting, it is important to understand when a combined estimate is *identified* — meaning the data uniquely determine the answer rather than just reflecting an arbitrary starting value.
+A combined estimate is *identified* when the data determine it, rather than a starting value or an arbitrary choice among equally good fits.
 
-With the **unconstrained (free-Σ) model**, a covariance σ_ij is identifiable only if variables *i* and *j* are jointly observed in at least one study. If they never appear together, σ_ij is absent from the likelihood and the estimate is initialization-dependent.
+With the **unconstrained (free-Σ) model**, a covariance σ_ij is identified only if variables *i* and *j* are observed together in at least one study. Otherwise the likelihood does not depend on it, and `fit_covcomb()` returns `NA` there.
 
-With a **factor model** (Σ = ΛΛᵀ + Ψ), this constraint is relaxed: even if variables *i* and *j* are never jointly observed, their loadings Λ[i,·] and Λ[j,·] can both be identified through their relationships with shared overlapping variables, so σ_ij = Λ[i,·]·Λ[j,·] becomes identified.
+A **factor model** (Σ = ΛΛᵀ + Ψ) can determine such entries, but only under conditions on the number of factors *k* and on how the studies overlap. With one factor, a never-observed pair is identified when the studies connecting the two variables contain an odd cycle (for example a study of three variables). With *k* factors, studies of at least 2*k* + 1 variables that share at least *k* variables are enough. `identifiability_report()` checks this for a given design, before any fitting. Identified entries still rest on the factor assumption, not on direct observation.
 
-The default `n_factors = "auto"` fits factor models of increasing complexity alongside the free model and selects the best by BIC, giving you the most parsimonious *identifiable* representation of the data.
+## The True Covariance
 
-## Scenario: Block-Structured Covariance with Overlapping Samples
+Two correlated blocks of four variables (a two-factor structure).
 
-We simulate a covariance matrix with two correlated blocks. Ten independent studies each observe a different overlapping subset of variables. The study patterns deliberately include some pairs never jointly observed, which makes the free-Σ model non-identifiable for those pairs.
-
-```{r simulate-example}
+```{r truth}
 set.seed(1234)
 p <- 8
 var_names <- paste0("Var", seq_len(p))
 
-# True covariance with block structure and heterogeneous variances
 block <- matrix(0.6, 4, 4); diag(block) <- 1
 true_cov <- matrix(0, p, p)
 true_cov[1:4, 1:4] <- block
@@ -66,30 +63,52 @@ std_dev <- c(1.5, 1.2, 1.8, 1.4, 2.0, 1.6, 1.3, 1.9)
 true_cov <- diag(std_dev) %*% true_cov %*% diag(std_dev)
 dimnames(true_cov) <- list(var_names, var_names)
 
-# Observation patterns — sparse enough that some pairs are never jointly observed
-patterns <- list(
-  sample1  = var_names[c(1, 2)],
-  sample2  = var_names[c(3, 4)],
-  sample3  = var_names[c(5, 6)],
-  sample4  = var_names[c(7, 8)],
-  sample5  = var_names[c(1, 3, 5)],
-  sample6  = var_names[c(2, 4, 6)],
-  sample7  = var_names[c(3, 5, 7)],
-  sample8  = var_names[c(2, 6, 8)],
-  sample9  = var_names[c(1, 4, 7)],
-  sample10 = var_names[c(2, 5, 8)]
-)
-nu <- setNames(sample(70:110, length(patterns), replace = TRUE), names(patterns))
-
-S_list <- lapply(names(patterns), function(nm) {
-  vars <- patterns[[nm]]
-  W_block <- rWishart(1, nu[[nm]], true_cov[vars, vars])[,,1]
-  S_block <- W_block / nu[[nm]]
-  dimnames(S_block) <- list(vars, vars)
-  S_block
-})
-names(S_list) <- names(patterns)
+simulate_studies <- function(patterns, nu) {
+  S <- lapply(names(patterns), function(nm) {
+    vars <- patterns[[nm]]
+    W <- rWishart(1, nu[[nm]], true_cov[vars, vars])[, , 1]
+    S_block <- W / nu[[nm]]
+    dimnames(S_block) <- list(vars, vars)
+    S_block
+  })
+  names(S) <- names(patterns)
+  S
+}
 ```
+
+## A Design That Does Not Determine the Missing Pairs
+
+Ten small studies of two or three variables each:
+
+```{r sparse-design}
+patterns_sparse <- list(
+  sample1  = var_names[c(1, 2)], sample2  = var_names[c(3, 4)],
+  sample3  = var_names[c(5, 6)], sample4  = var_names[c(7, 8)],
+  sample5  = var_names[c(1, 3, 5)], sample6  = var_names[c(2, 4, 6)],
+  sample7  = var_names[c(3, 5, 7)], sample8  = var_names[c(2, 6, 8)],
+  sample9  = var_names[c(1, 4, 7)], sample10 = var_names[c(2, 5, 8)]
+)
+nu_sparse <- setNames(sample(70:110, length(patterns_sparse), replace = TRUE), names(patterns_sparse))
+S_sparse <- simulate_studies(patterns_sparse, nu_sparse)
+
+identifiability_report(S_sparse, n_factors = "auto")
+```
+
+Nine pairs are never observed together. Under one factor they are identified, but the truth has two. Under two factors none is established: the studies are smaller than 2*k* + 1 = 5 variables, so a second solution with the same fit cannot be excluded. With three or more factors they are not identified. Fitting this design (`fit_covcomb()` would select *k* = 2) gives values for these pairs, with a warning that they are not established; they should not be reported as estimates.
+
+## A Design That Does
+
+Two cohorts of six variables that share four:
+
+```{r good-design}
+patterns <- list(cohortA = var_names[1:6], cohortB = var_names[3:8])
+nu <- c(cohortA = 120, cohortB = 150)
+S_list <- simulate_studies(patterns, nu)
+
+identifiability_report(S_list, n_factors = "auto")$by_k
+```
+
+Under one or two factors the four never-observed pairs are identified; under three they are not established, under four not identified.
 
 ## Naive Stitching Leaves Large Gaps
 
@@ -110,9 +129,9 @@ observed_pairs <- pair_counts > 0
 naive_cov[observed_pairs] <- cov_sum[observed_pairs] / pair_counts[observed_pairs]
 ```
 
-## CovCombR Recovers the Missing Structure
+## CovCombR Estimates the Missing Pairs
 
-The default call uses `n_factors = "auto"`, which selects the best factor model by BIC and ensures an identifiable estimate even for variable pairs never jointly observed.
+The default call fits factor models for *k* = 1, ..., *k*_max and the unconstrained model, and selects by BIC.
 
 ```{r fit-wishart-em}
 fit <- fit_covcomb(S_list, nu, se_method = "none")
@@ -125,7 +144,9 @@ S_hat     <- fitted(fit)[var_names, var_names]
 em_cov    <- S_hat
 ```
 
-The `ic_table` shows all candidate models (rows) with their BIC values, so you can see exactly why the selected factor count was chosen. The selected model's `Sigma_hat` is an identifiable estimate of the full covariance structure.
+The `ic_table` shows each candidate's BIC, whether it converged, and how many never-observed pairs it leaves not established or not identified. BIC selects *k* = 2, under which the never-observed pairs are identified (`fit$identifiability$status`).
+
+The choice of *k* depends on the degrees of freedom supplied: with a common $\nu$, doubling it doubles every log-likelihood difference. When $\nu$ is uncertain, refit over a range of values and report whether the choice changes.
 
 ## Visual Comparison: True vs. Naive vs. CovCombR
 
@@ -164,7 +185,7 @@ ggplot(plot_data, aes(x = col, y = row, fill = value)) +
         legend.position = "bottom")
 ```
 
-CovCombR reconstructs the full block pattern, while the naive stitch lacks estimates for any variable pair never observed together (grey tiles).
+CovCombR reconstructs the block pattern, including the four pairs never observed together (grey tiles in the naive stitch). Those four values come from the two-factor model.
 
 ## Correlation Comparison
 
@@ -233,7 +254,7 @@ stats_tbl <- tibble(
 knitr::kable(stats_tbl, caption = "Recovery accuracy on the covariance scale.")
 ```
 
-Only `r coverage_pct`% of covariance pairs are observable with naive stitching. CovCombR is more accurate than the naive estimator even on those observed pairs, and it supplies low-error estimates for the remaining `r 100 - coverage_pct`% of previously unobserved pairs.
+`r coverage_pct`% of the covariance entries are observed in some study. On those, CovCombR pools the two cohorts. For the remaining `r 100 - coverage_pct`% it supplies estimates that are identified under the two-factor model; their accuracy depends on that model being right and on the size of the overlap.
 
 ## Overriding the Automatic Selection
 
@@ -243,7 +264,7 @@ The auto selection is appropriate for most situations. When you want explicit co
 # Fit a specific 2-factor model
 fit_2f <- fit_covcomb(S_list, nu, n_factors = 2, se_method = "none")
 
-# Fit the unconstrained free-Sigma model (requires all pairs observed)
+# Fit the unconstrained free-Sigma model (never-observed pairs are returned as NA)
 fit_free <- fit_covcomb(S_list, nu, n_factors = NULL, se_method = "none")
 
 # Use AIC instead of BIC for auto selection
@@ -253,6 +274,6 @@ fit_aic <- fit_covcomb(S_list, nu,
                        se_method = "none")
 ```
 
-**When to use the free model (`n_factors = NULL`):** If your study design ensures every variable pair is jointly observed in at least one study, the free model is valid and places no factor-structure assumption on the data.
+**When to use the free model (`n_factors = NULL`):** It places no structure on the data. Every pair observed together in some study is estimated; the others are `NA`.
 
-**When to specify a fixed k:** If you have domain knowledge about the number of latent factors (e.g., a known number of principal components), use that directly.
+**When to specify a fixed k:** If you have domain knowledge about the number of latent factors, use it, and check `identifiability_report(S_list, n_factors = k)` for which never-observed pairs that model determines.

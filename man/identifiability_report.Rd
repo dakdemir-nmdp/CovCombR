@@ -35,6 +35,16 @@ An object of class \code{covcomb_identifiability}, a list with:
   \item{k_max}{Saturation point \eqn{\lfloor(2p+1-\sqrt{8p+1})/2\rfloor},
     beyond which a factor model adds no parameters relative to free-\eqn{\Sigma}.}
   \item{n_factors}{The model encoding that was passed in.}
+  \item{status}{For the free model or an integer \code{n_factors}: character
+    matrix giving each entry's status, \code{"observed"}, \code{"identified"}
+    (never observed, but determined by the observed entries under the model),
+    \code{"not established"} (locally determined; a second solution with the
+    same fit is not excluded) or \code{"not identified"}. See Details.}
+  \item{by_k}{For \code{n_factors = "auto"}: for each \eqn{k} up to
+    \code{k_max}, the number of never-observed pairs in each status.}
+
+The data frame \code{unidentified_pairs} lists the pairs never jointly
+observed (the name is historical) and, for a given model, their \code{status}.
 }
 \description{
 Determines, from the observation design alone and without fitting anything,
@@ -50,13 +60,36 @@ function of the starting value \code{init_sigma} rather than of the data.
 Different initializations agree to machine precision on every jointly
 observed entry and disagree on these.
 
-Structured models supply an identifying assumption that can pin such entries
-down. The k-factor model does exactly this, provided the variables share
-factors through overlapping variables. That is a real resolution, not a
-cosmetic one, but the resulting value rests on the factor assumption rather
-than on direct observation, and should be reported that way.
+A k-factor model can determine some of these entries, depending on \eqn{k}
+and on how the studies overlap. Where it does, the value rests on the factor
+assumption rather than on direct observation, and should be reported that way.
 }
 \details{
+\strong{Status under a factor model.} The statements are about generic
+loadings (no zero loadings, no exactly collinear rows).
+\itemize{
+  \item \eqn{k = 1} (exact): a never-observed pair \eqn{(i,j)} is identified
+    if and only if \eqn{i} and \eqn{j} are in the same connected component
+    of the co-observation graph and that component contains an odd cycle (for
+    example, any study with three or more variables), or \eqn{i} and \eqn{j}
+    lie on opposite sides of a bipartite component. Chains and stars of pairs
+    do not identify their unobserved pairs.
+  \item \eqn{k \ge 2} (sufficient): start from the studies with at least
+    \eqn{2k+1} variables; a study, or another such group, joins a group when
+    they share at least \eqn{k} variables (whose loadings must have rank
+    \eqn{k}). Pairs within one group are identified. Pairs outside every group
+    are "not identified" when a local (Jacobian) test shows that the observed
+    entries leave them free, and "not established" otherwise: with an overlap
+    of \eqn{k-1} variables there are two different solutions with the same
+    fit, which no local test can see.
+}
+\code{\link{fit_covcomb}} repeats the check with the fitted loadings: overlaps
+whose loadings are numerically rank deficient do not count, and the smallest
+ratio of the \eqn{k}-th to the first singular value among the overlaps used is
+reported (\code{fit$identifiability$min_overlap_ratio}). A small ratio means
+the identified entries rest on a weak overlap and are estimated imprecisely;
+with sampling noise it cannot tell a weak overlap from a rank-deficient one.
+
 One boundary case is worth knowing. If either conditional variance entering
 the feasible interval for \eqn{\Sigma_{ij}} is exactly zero, the entry is
 identified after all, forced by the positive-definiteness constraint alone.

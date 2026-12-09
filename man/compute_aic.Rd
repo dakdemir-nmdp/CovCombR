@@ -17,7 +17,12 @@ Compute Akaike Information Criterion (AIC) for a fitted covcomb model
 }
 \details{
 AIC is computed as -2 * log_likelihood + 2 * k, where k is the number of
-free parameters (unique elements in the covariance matrix).
+identified parameters (\code{fit$n_params}): for the free model the entries of
+co-observed pairs; for a factor model the dimension of what the observed blocks
+determine (equal to \eqn{pk - k(k-1)/2 + p} when every pair is observed and k is
+small); plus \eqn{K - c} scale factors with \code{scale_method = "estimate"} (c =
+connected components of the study graph). Criteria are comparable only between
+fits to the same data with the same \code{nu}.
 }
 \examples{
 \dontrun{

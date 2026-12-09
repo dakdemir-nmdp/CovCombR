@@ -73,9 +73,8 @@ test_that("Two samples with no overlap", {
   expect_equal(fit$Sigma_hat[1:3, 1:3], S1, tolerance = 0.1)
   expect_equal(fit$Sigma_hat[4:6, 4:6], S2, tolerance = 0.1)
   
-  # Off-diagonal blocks should be initialized value (typically small or zero)
-  off_diag_norm <- norm(fit$Sigma_hat[1:3, 4:6], "F")
-  expect_lt(off_diag_norm, 1.0)
+  # Never jointly observed: NA under the default unobserved = "na" (2026-11-29)
+  expect_true(all(is.na(fit$Sigma_hat[1:3, 4:6])))
 })
 
 test_that("All samples observe same variables", {
@@ -216,7 +215,10 @@ test_that("Minimum overlap case", {
   )
 
   expect_true(fit$convergence$converged)
-  expect_true(all(eigen(fit$Sigma_hat)$values > 0))
+  # Observed blocks are positive definite; cross-block pairs are NA (2026-11-29)
+  expect_true(all(eigen(fit$Sigma_hat[1:4, 1:4])$values > 0))
+  expect_true(all(eigen(fit$Sigma_hat[4:7, 4:7])$values > 0))
+  expect_true(all(is.na(fit$Sigma_hat[1:3, 5:7])))
   
   # V4 variance should be well-estimated (observed in both)
   # Other cross-block correlations are extrapolated

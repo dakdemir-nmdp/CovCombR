@@ -1,166 +1,6 @@
 # Calculation Verification Tests
 # These tests verify specific mathematical calculations step-by-step
 
-test_that("Matrix inversion in E-step is correct", {
-  # Verify that Sigma_OO^{-1} is computed correctly
-  set.seed(6001)
-  p <- 5
-  
-  Sigma <- diag(p)
-  Sigma[1:3, 1:3] <- 0.7
-  diag(Sigma) <- 1
-  
-  # Extract submatrix
-  O_k <- 1:3
-  Sigma_OO <- Sigma[O_k, O_k]
-  
-  # Compute inverse manually
-  Sigma_OO_inv_direct <- solve(Sigma_OO)
-  
-  # Compute via Cholesky (as in code)
-  Sigma_OO_chol <- chol(Sigma_OO + diag(1e-8, length(O_k)))
-  Sigma_OO_inv_chol <- chol2inv(Sigma_OO_chol)
-  
-  # Should match closely (with small ridge, may not be exact)
-  max_diff <- max(abs(Sigma_OO_inv_direct - Sigma_OO_inv_chol))
-  expect_lt(max_diff, 1e-6)  # Relaxed due to ridge
-  
-  # Verify it's actually an inverse: A * A^{-1} = I
-  identity_check <- Sigma_OO %*% Sigma_OO_inv_chol
-  max_diff_identity <- max(abs(identity_check - diag(length(O_k))))
-  expect_lt(max_diff_identity, 1e-6)  # Relaxed due to ridge
-})
-
-test_that("Regression matrix B_k calculation is correct", {
-  # Verify B_k = Sigma_MO * Sigma_OO^{-1}
-  set.seed(6002)
-  p <- 6
-  
-  Sigma <- diag(p)
-  Sigma[1:3, 1:3] <- 0.7
-  Sigma[4:6, 4:6] <- 0.6
-  Sigma[1:3, 4:6] <- 0.4
-  Sigma[4:6, 1:3] <- 0.4
-  
-  O_k <- 1:3
-  M_k <- 4:6
-  
-  Sigma_OO <- Sigma[O_k, O_k]
-  Sigma_MO <- Sigma[M_k, O_k]
-  
-  # Direct calculation (add small ridge for numerical stability)
-  B_k_direct <- Sigma_MO %*% solve(Sigma_OO + diag(1e-10, length(O_k)))
-  
-  # Via Cholesky (as in code)
-  Sigma_OO_chol <- chol(Sigma_OO + diag(1e-8, length(O_k)))
-  Sigma_OO_inv <- chol2inv(Sigma_OO_chol)
-  B_k_chol <- Sigma_MO %*% Sigma_OO_inv
-  
-  max_diff <- max(abs(B_k_direct - B_k_chol))
-  expect_lt(max_diff, 1e-6)  # Relaxed for numerical differences
-  
-  # Verify dimensions
-  expect_equal(dim(B_k_chol), c(length(M_k), length(O_k)))
-})
-
-test_that("Delta_k calculation is correct", {
-  # Verify Delta_k = Sigma_MM - B_k * Sigma_MO^T
-  set.seed(6003)
-  p <- 6
-  
-  Sigma <- diag(p)
-  Sigma[1:4, 1:4] <- 0.6
-  diag(Sigma) <- 1
-  
-  O_k <- 1:3
-  M_k <- 4:6
-  
-  Sigma_OO <- Sigma[O_k, O_k]
-  Sigma_MO <- Sigma[M_k, O_k]
-  Sigma_MM <- Sigma[M_k, M_k]
-  
-  B_k <- Sigma_MO %*% solve(Sigma_OO)
-  Delta_k <- Sigma_MM - B_k %*% t(Sigma_MO)
-  
-  # Delta should be PD
-  eig <- eigen(Delta_k, symmetric = TRUE)$values
-  expect_true(all(eig > -1e-10))
-  
-  # Delta should be symmetric
-  expect_lt(max(abs(Delta_k - t(Delta_k))), 1e-14)
-  
-  # Verify the formula: Sigma_MM = B_k * Sigma_MO^T + Delta_k
-  Sigma_MM_reconstructed <- B_k %*% t(Sigma_MO) + Delta_k
-  expect_equal(Sigma_MM, Sigma_MM_reconstructed, tolerance = 1e-12)
-})
-
-test_that("E[W_MM | W_OO] calculation matches formula", {
-  # Verify E[W_MM | W_OO] = nu*Delta + B*W_OO*B^T
-  set.seed(6004)
-  p <- 6
-  nu <- 50
-  
-  Sigma <- diag(p)
-  Sigma[1:4, 1:4] <- 0.7
-  diag(Sigma) <- 1
-  
-  O_k <- 1:3
-  M_k <- 4:6
-  
-  Sigma_OO <- Sigma[O_k, O_k]
-  Sigma_MO <- Sigma[M_k, O_k]
-  Sigma_MM <- Sigma[M_k, M_k]
-  
-  B_k <- Sigma_MO %*% solve(Sigma_OO)
-  Delta_k <- Sigma_MM - B_k %*% t(Sigma_MO)
-  
-  # Generate observation
-  W_full <- rWishart(1, nu, Sigma)[,,1]
-  W_OO <- W_full[O_k, O_k]
-  
-  # Theoretical formula
-  E_W_MM_theory <- nu * Delta_k + B_k %*% W_OO %*% t(B_k)
-  
-  # Verify it's symmetric
-  expect_lt(max(abs(E_W_MM_theory - t(E_W_MM_theory))), 1e-12)
-  
-  # Verify it's PD
-  eig <- eigen(E_W_MM_theory, symmetric = TRUE)$values
-  expect_true(all(eig > -1e-10))
-})
-
-test_that("E[W_MO | W_OO] calculation is correct", {
-  # Verify E[W_MO | W_OO] = B_k * W_OO
-  set.seed(6005)
-  p <- 6
-  nu <- 50
-  
-  Sigma <- diag(p) + 0.2  # Start with all 0.2 off-diagonal
-  diag(Sigma) <- 1  # Set diagonal to 1
-  
-  O_k <- 1:3
-  M_k <- 4:6
-  
-  Sigma_OO <- Sigma[O_k, O_k]
-  Sigma_MO <- Sigma[M_k, O_k]
-  
-  B_k <- Sigma_MO %*% solve(Sigma_OO + diag(1e-10, length(O_k)))
-  
-  # Generate observation
-  W_full <- rWishart(1, nu, Sigma)[,,1]
-  W_OO <- W_full[O_k, O_k]
-  
-  # Conditional expectation
-  E_W_MO <- B_k %*% W_OO
-  
-  # Verify dimensions
-  expect_equal(dim(E_W_MO), c(length(M_k), length(O_k)))
-  
-  # Verify relationship with transpose
-  E_W_OM <- t(E_W_MO)
-  expect_equal(dim(E_W_OM), c(length(O_k), length(M_k)))
-})
-
 test_that("M-step averaging formula is exact for complete data", {
   # For complete data: Sigma_hat = (sum S_k) / (sum nu_k)
   set.seed(6006)
@@ -292,27 +132,6 @@ test_that("Log-likelihood formula includes all terms", {
   expect_equal(as.numeric(loglik_manual), as.numeric(loglik_from_fit), tolerance = 1e-6)
 })
 
-test_that("Frobenius norm convergence check is correct", {
-  # Verify ||Sigma_new - Sigma_old||_F / ||Sigma_old||_F calculation
-  set.seed(6009)
-  
-  A <- matrix(c(2, 1, 1, 3), 2, 2)
-  B <- matrix(c(2.01, 1.01, 1.01, 3.01), 2, 2)
-  
-  # Manual calculation
-  diff_norm <- sqrt(sum((B - A)^2))
-  A_norm <- sqrt(sum(A^2))
-  rel_change_manual <- diff_norm / A_norm
-  
-  # Using R's norm function
-  rel_change_r <- norm(B - A, "F") / norm(A, "F")
-  
-  expect_equal(rel_change_manual, rel_change_r, tolerance = 1e-14)
-  
-  # Should be small for small changes
-  expect_lt(rel_change_r, 0.01)
-})
-
 test_that("Eigenvalue threshold in PD projection works correctly", {
   # Verify that min_eigen parameter is applied correctly
   set.seed(6010)
@@ -329,11 +148,10 @@ test_that("Eigenvalue threshold in PD projection works correctly", {
   # Check eigenvalues
   eig_proj <- eigen(A_proj, symmetric = TRUE)$values
   
-  # All should be >= 0.01
-  expect_true(all(eig_proj >= 0.01 - 1e-10))
-  
-  # The smallest should be approximately 0.01
-  expect_equal(min(eig_proj), 0.01, tolerance = 1e-8)
+  # Floor is min_eigen x mean(|diag(A)|) since the P4 audit (2026-11-29)
+  floor_val <- 0.01 * mean(diag(A))
+  expect_true(all(eig_proj >= floor_val - 1e-10))
+  expect_equal(min(eig_proj), floor_val, tolerance = 1e-8)
 })
 
 test_that("Symmetrize operation is correct", {
@@ -358,72 +176,5 @@ test_that("Symmetrize operation is correct", {
   
   # Diagonal should be unchanged
   expect_equal(diag(A_sym), diag(A), tolerance = 1e-15)
-})
-
-test_that("Standard error formula components are correct", {
-  # Verify SE(Sigma_ij) = sqrt((Sigma_ii * Sigma_jj + Sigma_ij^2) / nu)
-  set.seed(6012)
-  
-  Sigma_hat <- matrix(c(
-    1.0, 0.5, 0.3,
-    0.5, 1.2, 0.4,
-    0.3, 0.4, 0.9
-  ), 3, 3)
-  
-  nu_total <- 100
-
-  # Manual calculation for element (1,2)
-  se_12_manual <- sqrt((Sigma_hat[1,1] * Sigma_hat[2,2] + Sigma_hat[1,2]^2) / nu_total)
-
-  # Via function (coverage_mat should be a matrix)
-  coverage_mat <- matrix(nu_total, nrow(Sigma_hat), ncol(Sigma_hat))
-  SE_mat <- CovCombR:::compute_se_plugin(Sigma_hat, coverage_mat)
-  
-  expect_equal(SE_mat[1,2], se_12_manual, tolerance = 1e-14)
-  
-  # Diagonal elements
-  se_11_manual <- sqrt((Sigma_hat[1,1]^2 + Sigma_hat[1,1]^2) / nu_total)
-  expect_equal(SE_mat[1,1], se_11_manual, tolerance = 1e-14)
-})
-
-test_that("Trace calculation in alpha estimation is correct", {
-  # Verify tr(A * B) calculation
-  set.seed(6013)
-  
-  A <- matrix(c(2, 1, 1, 3), 2, 2)
-  B <- matrix(c(4, 2, 2, 5), 2, 2)
-  
-  # Method 1: tr(A * B) = sum of diagonal of A * B
-  tr_direct <- sum(diag(A %*% B))
-  
-  # Method 2: tr(A * B) = sum(A * t(B)) (element-wise)
-  tr_elementwise <- sum(A * t(B))
-  
-  expect_equal(tr_direct, tr_elementwise, tolerance = 1e-14)
-})
-
-test_that("Cholesky decomposition is used correctly for inversion", {
-  # Verify that chol2inv(chol(A)) == solve(A)
-  set.seed(6014)
-  p <- 4
-  
-  # Create PD matrix
-  A <- diag(p)
-  A[1:2, 1:2] <- matrix(c(1, 0.5, 0.5, 1), 2, 2)
-  A[3:4, 3:4] <- matrix(c(1, 0.6, 0.6, 1), 2, 2)
-  
-  # Standard inversion
-  A_inv_direct <- solve(A)
-  
-  # Via Cholesky
-  A_chol <- chol(A)
-  A_inv_chol <- chol2inv(A_chol)
-  
-  # Should match
-  expect_equal(A_inv_direct, A_inv_chol, tolerance = 1e-12)
-  
-  # Verify it's an inverse
-  I <- A %*% A_inv_chol
-  expect_lt(max(abs(I - diag(p))), 1e-12)
 })
 

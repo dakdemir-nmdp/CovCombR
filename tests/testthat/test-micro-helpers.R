@@ -75,8 +75,9 @@ test_that(".project_to_pd() enforces minimum eigenvalue", {
   A_pd <- CovCombR:::.project_to_pd(A, min_eigen = min_eigen)
   
   eigs <- eigen(A_pd, symmetric = TRUE, only.values = TRUE)$values
+  # Floor is min_eigen x mean(|diag(A)|) since the P4 audit (2026-11-29)
   # Allow floating-point tolerance
-  expect_true(all(eigs >= min_eigen - 1e-14))
+  expect_true(all(eigs >= min_eigen * mean(diag(A)) - 1e-14))
 })
 
 test_that(".project_to_pd() mathematical properties", {
@@ -91,7 +92,9 @@ test_that(".project_to_pd() mathematical properties", {
   
   # Should be PD
   eigs <- eigen(A_pd, symmetric = TRUE, only.values = TRUE)$values
-  expect_true(all(eigs >= 0.1))
+  # Floor is min_eigen x mean(|diag(A)|) since the P4 audit (2026-11-29)
+  # (and compare with a rounding allowance: the exact comparison failed on 1.7.1)
+  expect_true(all(eigs >= 0.1 * mean(diag(A)) * (1 - 1e-12)))
   
   # Eigenspace should be preserved (eigenvectors same)
   eig_A <- eigen(A, symmetric = TRUE)
@@ -112,7 +115,8 @@ test_that(".project_to_pd() handles edge cases", {
   # 1x1 matrix (now should work!)
   A1 <- matrix(-0.5)
   A1_pd <- CovCombR:::.project_to_pd(A1, min_eigen = 0.1)
-  expect_equal(A1_pd, matrix(0.1), tolerance = 1e-10)
+  # Floor is min_eigen x mean(|diag(A)|) since the P4 audit (2026-11-29)
+  expect_equal(A1_pd, matrix(0.1 * 0.5), tolerance = 1e-10)
   
   # Already good matrix
   A_good <- diag(5)

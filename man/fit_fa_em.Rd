@@ -27,9 +27,21 @@ fit_fa_em(
 (default) or \code{"arithmetic"}.}
 
 \item{init_sigma}{Initial covariance matrix or method (\code{"identity"} or
-\code{"avg_padded"}).}
+\code{"avg_padded"}).
+A matrix with dimnames is matched to the variables by name; an unnamed
+matrix is taken in the order of the sorted variable names (the order of
+\code{Sigma_hat}). Under the free model, entries for pairs never observed
+together keep values determined by this start.}
 
-\item{control}{List of control parameters (max_iter, tol, ridge, min_eigen).}
+\item{control}{List of control parameters (max_iter, tol, ridge, min_eigen),
+and for the start-dependence check: \code{n_check_starts} (default 4; 0
+turns it off), \code{check_seed} (1), \code{check_tol} (0.01, relative to
+\eqn{\sqrt{\Sigma_{ii}\Sigma_{jj}}}) and \code{check_ll_tol} (0.05
+log-likelihood units). When some pair of variables is never observed
+jointly, the model is refitted from random starts; entries that differ
+between fits of equal log-likelihood are not determined by the data under
+this model. They are flagged with a warning and returned in
+\code{fit$start_check}. Passing the check does not prove identification.}
 }
 \value{
 An object of class \code{"covcomb"} with the same fields as
