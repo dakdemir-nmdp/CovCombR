@@ -241,7 +241,16 @@ $k_{\max}$. We fit $k = 2, 3, 5$ and the free model directly. Factor fits of
 save time the multi-start check (`control$n_check_starts`) is switched off
 there; the identification itself is established by the report above.
 
-```{r fit-models}
+```{r precomputed-status, echo = FALSE, results = "asis"}
+have_precomputed_results <- file.exists("combining-grms-results.rds")
+if (!have_precomputed_results) {
+  cat("The precomputed results file is unavailable in this build. ",
+      "Run `Rscript precompute-grm.R` from the vignette directory, ",
+      "then rebuild to display the results.\n", sep = "")
+}
+```
+
+```{r fit-models, eval = have_precomputed_results}
 pre <- readRDS("combining-grms-results.rds")
 fit_2f <- pre$fits$k2; fit_3f <- pre$fits$k3; fit_5f <- pre$fits$k5; fit_free <- pre$fits$free
 pre$info
@@ -257,7 +266,7 @@ for (info in list(
 }
 ```
 
-```{r nonconv, include = FALSE}
+```{r nonconv, include = FALSE, eval = have_precomputed_results}
 nonconv <- c("2-factor", "3-factor", "5-factor", "Free")[!sapply(
   list(fit_2f, fit_3f, fit_5f, fit_free), function(f) isTRUE(f$convergence$converged))]
 nonconv_text <- if (length(nonconv)) paste0(
@@ -268,14 +277,14 @@ nonconv_text <- if (length(nonconv)) paste0(
   "models converges slowly.") else "All four fits converged."
 ```
 
-`r nonconv_text`
+`r if (have_precomputed_results) nonconv_text else ""`
 
 ## Model Comparison via BIC
 
 The parameter counts are the dimensions the design identifies (for the free
 model, only the jointly observed entries).
 
-```{r model-bic}
+```{r model-bic, eval = have_precomputed_results}
 fits <- list("2-factor" = fit_2f, "3-factor" = fit_3f, "5-factor" = fit_5f, "Free" = fit_free)
 ic_table <- data.frame(
   Model    = names(fits),
@@ -292,7 +301,7 @@ knitr::kable(ic_table, digits = 1,
 model's maximiser unchanged and multiplies log-likelihood differences by $c$,
 so BIC differences can be recomputed without refitting:
 
-```{r bic-nu}
+```{r bic-nu, eval = have_precomputed_results}
 d_m2ll <- -2 * (ic_table$loglik - ic_table$loglik[1])
 d_np   <- ic_table$n_params - ic_table$n_params[1]
 N      <- sum(nu_vec)
@@ -309,7 +318,7 @@ choice of $k$ is not determined by these data.
 
 ## Factor Loadings
 
-```{r loadings}
+```{r loadings, eval = have_precomputed_results}
 # The factor model with the lowest BIC (at the stated nu)
 fac <- ic_table$Model != "Free"
 fit_best <- fits[[ic_table$Model[fac][which.min(ic_table$BIC[fac])]]]
@@ -349,7 +358,7 @@ cat(sprintf("  Never jointly observed: %d (%.1f%%)\n",
 We compare each model's predictions against the ground truth GRM (computed from
 all 1,279 markers), separately for observed and unobserved pairs.
 
-```{r recovery-metrics}
+```{r recovery-metrics, eval = have_precomputed_results}
 # NA where a model does not identify an entry (free model, never-observed pairs)
 safe_cor <- function(a, b) if (sum(!is.na(a)) > 2) cor(a, b, use = "complete.obs") else NA_real_
 eval_fit <- function(fit, label) {
@@ -393,7 +402,7 @@ the error on observed pairs is marker sampling, not the method.
 
 ## Scatter Plots: Observed vs. Unobserved
 
-```{r scatter-obs-unobs, fig.width=9, fig.height=5, dpi=150}
+```{r scatter-obs-unobs, fig.width=9, fig.height=5, dpi=150, eval = have_precomputed_results}
 Sigma_best <- fit_best$Sigma_hat[demo_ids, demo_ids]
 
 scatter_df <- data.frame(
@@ -433,7 +442,7 @@ ggplot(scatter_df, aes(x = Truth, y = Estimated, color = Status)) +
 
 ## Effect of the Number of Factors on Unobserved-Pair Prediction
 
-```{r factor-comparison, fig.width=8, fig.height=4, dpi=150}
+```{r factor-comparison, fig.width=8, fig.height=4, dpi=150, eval = have_precomputed_results}
 unobs_met <- metrics[metrics$Subset == "Unobserved" &
                        metrics$Model != "Free model", ]
 
@@ -461,7 +470,7 @@ if (nrow(unobs_met) > 0) {
 
 # Heatmap Comparison
 
-```{r heatmaps, fig.width=9, fig.height=4, dpi=150}
+```{r heatmaps, fig.width=9, fig.height=4, dpi=150, eval = have_precomputed_results}
 n_show <- min(30, n_demo)
 ids_show <- demo_ids[1:n_show]
 
@@ -497,7 +506,7 @@ ggplot(plot_df, aes(x = Var1, y = Var2, fill = value)) +
 
 # Eigenvalue Spectrum
 
-```{r eigenvalues, fig.width=7, fig.height=4, dpi=150}
+```{r eigenvalues, fig.width=7, fig.height=4, dpi=150, eval = have_precomputed_results}
 eig_truth <- eigen(G_truth,    symmetric = TRUE, only.values = TRUE)$values
 eig_est   <- eigen(Sigma_best, symmetric = TRUE, only.values = TRUE)$values
 
@@ -524,7 +533,7 @@ ggplot(eig_df, aes(x = Index, y = Eigenvalue, color = Source)) +
 To demonstrate downstream utility, we use the combined GRM for genomic
 prediction of wheat yield (Environment 1) via ridge-regression GBLUP.
 
-```{r genomic-prediction}
+```{r genomic-prediction, eval = have_precomputed_results}
 gblup <- function(y, G, prop_train = 0.7, seed = 42) {
   set.seed(seed)
   n <- length(y)

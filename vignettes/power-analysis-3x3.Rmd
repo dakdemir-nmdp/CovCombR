@@ -363,7 +363,16 @@ Carlo replicates for the estimates and the exact and plug-in SEs, and bootstrap 
 first 50 of those replicates, because the bootstrap is slow at small $\nu$ (some replicates need
 thousands of EM iterations).
 
-```{r load_results}
+```{r precomputed-status, echo = FALSE, results = "asis"}
+have_precomputed_results <- file.exists("power-analysis-3x3-results.rds")
+if (!have_precomputed_results) {
+  cat("The precomputed results file is unavailable in this build. ",
+      "Run `Rscript precompute-power-3x3.R` from the vignette directory, ",
+      "then rebuild to display the results.\n", sep = "")
+}
+```
+
+```{r load_results, eval = have_precomputed_results}
 pre <- readRDS("power-analysis-3x3-results.rds")
 results_all  <- pre$results
 results_boot <- pre$results_boot
@@ -411,7 +420,7 @@ summary_tbl
 
 ## Bias: EM vs. Naive Single-Study
 
-```{r bias_plot, fig.width = 9, fig.height = 5}
+```{r bias_plot, fig.width = 9, fig.height = 5, eval = have_precomputed_results}
 summary_tbl %>%
   select(nu, pair_label, bias_em, bias_naive) %>%
   pivot_longer(c(bias_em, bias_naive), names_to = "method", values_to = "bias") %>%
@@ -437,7 +446,7 @@ bias (decreases with ν).
 
 ## Variance: EM vs. Naive
 
-```{r variance_plot, fig.width = 9, fig.height = 5}
+```{r variance_plot, fig.width = 9, fig.height = 5, eval = have_precomputed_results}
 summary_tbl %>%
   select(nu, pair_label, sd_em, sd_naive) %>%
   pivot_longer(c(sd_em, sd_naive), names_to = "method", values_to = "sd") %>%
@@ -464,7 +473,7 @@ other studies add for these pairs: a few percent (exact vs. plug-in SE).
 
 ## Power Curves
 
-```{r power_curves, fig.width = 9, fig.height = 5}
+```{r power_curves, fig.width = 9, fig.height = 5, eval = have_precomputed_results}
 ggplot(summary_tbl, aes(x = nu, y = power_info, color = pair_label, group = pair_label)) +
   geom_line(linewidth = 1) +
   geom_point(size = 3) +
@@ -495,7 +504,7 @@ level.
 
 ## Type I Error (Null Scenario)
 
-```{r type_I}
+```{r type_I, eval = have_precomputed_results}
 # Null check (precomputed): Sigma = I, so all true covariances are 0 and the
 # rejection rate should be about 0.05 (nu = 80 per study, pair V1-V4).
 c(information = mean(null_results$reject_info, na.rm = TRUE), replicates = nrow(null_results),
@@ -504,7 +513,7 @@ c(information = mean(null_results$reject_info, na.rm = TRUE), replicates = nrow(
 
 ## Coverage
 
-```{r coverage_plot, fig.width = 9, fig.height = 5}
+```{r coverage_plot, fig.width = 9, fig.height = 5, eval = have_precomputed_results}
 summary_tbl %>%
   select(nu, pair_label, coverage_em, coverage_info, coverage_plugin, coverage_naive) %>%
   pivot_longer(c(coverage_em, coverage_info, coverage_plugin, coverage_naive),
@@ -540,7 +549,7 @@ studies add information about the pair. The numbers are in the summary table bel
 
 ## Summary Table
 
-```{r summary_table}
+```{r summary_table, eval = have_precomputed_results}
 summary_tbl %>%
   transmute(
     `Pair`    = pair_label,
