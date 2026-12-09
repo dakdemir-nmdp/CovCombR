@@ -36,30 +36,60 @@ Successful use of CovCombR requires understanding *which covariances are identif
 
 ### The Free-Σ Model (Unconstrained)
 
-In the unconstrained free-Σ model (`n_factors = NULL`), a covariance σ_ij is identified from the data *only* if variables i and j are **jointly observed in at least one study**. If no study ever sees them together, σ_ij is absent from the observed-data likelihood; the EM will return a number, but that number depends entirely on initialization and should not be trusted.
+In the unconstrained free-Σ model (`n_factors = NULL`), a covariance σ_ij is identified from the data *only* if variables i and j are **jointly observed in at least one study**. If no study sees them together, the likelihood does not depend on σ_ij: any value in an interval (keeping Σ positive definite) fits equally well. `fit_covcomb()` returns `NA` there (default `unobserved = "na"`).
 
-**Connectivity is necessary but not sufficient.** Even when the observation graph is connected (every variable is reachable from every other), some covariances can be unidentified under the free model if the connecting path never includes the pair jointly.
+**Connectivity is necessary but not sufficient.** A connected design (every variable reachable from every other through shared studies) can still leave most pairs never observed together.
 
-### The Factor Model (Default)
+### The Factor Model
 
-Under a k-factor model (Σ = ΛΛᵀ + Ψ), identifiability is extended. If variable i is observed alongside variables {a, b, …} in one study, and variable j is observed alongside those same variables in another study, their shared factor loadings are identified through the overlap — and σ_ij = Λ[i,·]·Λ[j,·] becomes identified even though (i, j) are never jointly observed.
+A k-factor model (Σ = ΛΛᵀ + Ψ) can determine some never-observed σ_ij, depending on k and on the overlaps (for loadings without exact zeros):
 
-**Example — the chain design:**
+- **k = 1.** σ_ij is identified exactly when i and j are connected through shared studies and the connecting part of the design contains an **odd cycle** — any study of three or more variables is one — or i and j sit on opposite sides of a two-coloured (bipartite) part. Chains and stars made only of pairs do not identify their missing pairs.
+- **k ≥ 2.** Sufficient: studies of at least **2k + 1** variables, joined by overlaps of at least **k** shared variables (smaller studies can join an identified block through k shared variables). With an overlap of k − 1 there are two different solutions with the same fit; with less, a continuum.
+
+`identifiability_report(S_list, n_factors = k)` applies these rules to your design before fitting: each never-observed pair is "identified", "not established" (locally determined, but a second solution is not excluded) or "not identified". Identified values rest on the factor assumption, not on observation.
+
+**Example — chains of pairs and a triangle:**
 
 ```
-Study 1: {V1, V2}     → identifies λ₁, λ₂ relative to each other
-Study 2: {V2, V3}     → identifies λ₂, λ₃ relative to each other
-Shared anchor (V2)    → identifies σ₁₃ = λ₁λ₃ via λ₂
+Study 1: {V1, V2}           Study 1: {V1, V2, V4}   (a triangle)
+Study 2: {V2, V3}           Study 2: {V2, V3}
+σ₁₃ not identified          σ₁₃ identified under one factor
 ```
 
-Under a 1-factor model, σ₁₃ = σ₁₂ · σ₂₃ / σ₂₂ is identified from the two studies even though V1 and V3 are never observed together.
+In the chain of pairs, one factor fixes λ₁λ₂ and λ₂λ₃ but not λ₁λ₃: scaling λ₁ and λ₃ up by t and λ₂ down by t keeps both observed products, and the variances absorb the change. σ₁₃ can be anything in an interval; σ₁₂σ₂₃/σ₂₂ is one end of it (conditional independence of V1 and V3 given V2), not "the" value. A study of three variables closes an odd cycle and pins the loadings down.
+
+```{r chain_comparison}
+set.seed(2025)
+var_names <- c("V1", "V2", "V3", "V4")
+lam <- c(0.8, 0.9, 0.7, 0.6)
+true_Sigma <- outer(lam, lam) + diag(1 - lam^2)
+dimnames(true_Sigma) <- list(var_names, var_names)
+sim <- function(vars, nu = 200) {
+  W <- rWishart(1, nu, true_Sigma[vars, vars])[, , 1] / nu
+  dimnames(W) <- list(vars, vars)
+  W
+}
+
+chain    <- list(S1 = sim(c("V1", "V2")), S2 = sim(c("V2", "V3")))
+triangle <- list(S1 = sim(c("V1", "V2", "V4")), S2 = sim(c("V2", "V3")))
+nu2 <- c(S1 = 200, S2 = 200)
+
+fit_chain    <- fit_covcomb(chain,    nu2, n_factors = 1, se_method = "none")
+fit_triangle <- fit_covcomb(triangle, nu2, n_factors = 1, se_method = "none")
+
+data.frame(
+  design      = c("chain of pairs", "triangle + pair"),
+  status      = c(fit_chain$identifiability$status["V1", "V3"],
+                  fit_triangle$identifiability$status["V1", "V3"]),
+  sigma_V1_V3 = round(c(fit_chain$Sigma_hat["V1", "V3"], fit_triangle$Sigma_hat["V1", "V3"]), 3),
+  truth       = round(true_Sigma["V1", "V3"], 3)
+)
+```
 
 ### Default Behavior
 
-`fit_covcomb()` defaults to `n_factors = "auto"`, which fits factor models of increasing complexity and selects the best by BIC. This means:
-
-- If your data support the free model (full pairwise coverage), it will typically be selected.
-- If your data have gaps (chain patterns, sparse designs), a factor model will be selected, giving valid estimates where the free model would not.
+`fit_covcomb()` defaults to `n_factors = "auto"`: it fits k = 1, ..., k_max and the free model and selects by BIC. BIC does not look at identification. The selected model's `ic_table` row and `fit$identifiability$status` show which never-observed pairs it determines; the fit warns when some are not established or not identified, and returns `NA` for the latter. The choice of k also depends on the degrees of freedom supplied (see Power Considerations).
 
 ---
 
@@ -69,12 +99,13 @@ Under a 1-factor model, σ₁₃ = σ₁₂ · σ₂₃ / σ₂₂ is identified
 
 | Requirement | Minimum | Why |
 |-------------|---------|-----|
-| **Studies (K)** | ≥ 2 | Cannot combine a single study |
-| **Variables (p)** | ≥ 3 | Covariance needs at least 3 variables |
-| **Sample size (ν_k)** | ≥ p_k | Wishart requires ν ≥ dimension |
-| **Graph connectivity** | All connected | Each variable reachable from every other |
+| **Studies (K)** | ≥ 2 | Nothing to combine otherwise |
+| **Pooled degrees of freedom** | for each study's variable set, the total ν of the studies observing all of it ≥ its size | Existence of the maximum; the fit warns when this fails |
+| **Graph connectivity** | All connected | Pairs across components are never identified |
 
-Graph connectivity is required for both the free model and the factor model. Variables in disconnected components cannot share factor structure and remain unidentifiable.
+A single study may have ν_k smaller than its number of variables (a singular S_k): only the pooled condition above matters. Its log-likelihood then has no Wishart normalising constant, which does not affect comparisons between models fitted to the same data.
+
+Pairs in different connected components are not identified under any model (with one factor, even the magnitude is fixed but the sign is not). With `scale_method = "estimate"`, the ratios of the scale factors across components are not identified either.
 
 ### Practical Guidelines
 
@@ -82,6 +113,8 @@ Graph connectivity is required for both the free model and the factor model. Var
 |-----------|-------------|--------|
 | **Studies (K)** | ≥ 3 | Better factor identification, stability |
 | **Overlap per study** | > 40% | Reduces imputation uncertainty |
+| **Factor models: study size** | ≥ 2k + 1 variables | Lets each study determine its loadings |
+| **Factor models: overlap** | ≥ k shared variables between studies | Puts the studies' loadings in one rotation |
 | **Sample size (ν_k)** | ≥ 10 × p_k | Adequate precision per study |
 
 ---
@@ -110,7 +143,7 @@ Study 2: {V3, V4, V5, V6, V7, V8, V9, V10}
 Study 3: {V1, V2, V5, V6, V7, V8, V9, V10}
 ```
 
-With full pairwise coverage, the free model is valid and auto-selection will likely favor it. Use for multi-site studies or meta-analysis.
+With full pairwise coverage every entry is identified under the free model, without any factor assumption. Use for multi-site studies or meta-analysis.
 
 ### Pattern 3: Hierarchical Blocks
 
@@ -122,7 +155,7 @@ Study 2 (Block B): {V5, V6, V7, V8}
 Study 3 (Bridge):  {V2, V3, V6, V7}   ← connects both blocks
 ```
 
-The bridge study ensures connectivity. Cross-block pairs (e.g., V1–V5) are not directly observed, so the factor model will typically be selected and will estimate them via shared factor structure.
+The bridge study ensures connectivity. Cross-block pairs (e.g., V1–V5) are never observed together. Under one factor they are identified (each study of three or more variables is an odd cycle); under two factors studies of four variables are too small (< 2k + 1 = 5), and they are not established (a second solution with the same fit cannot be excluded). See the table below.
 
 ### Pattern 4: Star Topology
 
@@ -137,9 +170,7 @@ Spoke 3: {V7, V8}
 
 The hub provides all pairwise coverage; spokes increase precision for specific subsets. Hub quality is critical.
 
-### Pattern 5: Chain Topology — Now Supported via Factor Model
-
-Previously treated as problematic, chain designs are now supported when using the factor model.
+### Pattern 5: Chain Topology
 
 ```
 Study 1: {V1, V2, V3}
@@ -147,47 +178,26 @@ Study 2: {V2, V3, V4}
 Study 3: {V4, V5, V6}
 ```
 
-Under the free model, pairs like V1–V6 are unidentified. Under a factor model, the shared variables (V2, V3, V4) serve as anchors that propagate factor loadings across the chain. The default `n_factors = "auto"` will select a factor model automatically when needed.
+Under the free model, pairs like V1–V6 are unidentified. Under one factor the studies of three variables make them identified; under two factors they are not identified (studies smaller than 5, an overlap of one variable between studies 2 and 3).
 
-```{r chain_comparison}
-set.seed(2025)
-var_names <- c("V1", "V2", "V3")
+What each pattern identifies, by number of factors (counts of never-observed pairs):
 
-# True 1-factor covariance: lambda = c(0.8, 0.9, 0.7)
-lam <- c(0.8, 0.9, 0.7)
-true_Sigma <- outer(lam, lam) + diag(c(0.36, 0.19, 0.51))
-dimnames(true_Sigma) <- list(var_names, var_names)
-
-# Chain pattern: V1-V2 in Study 1, V2-V3 in Study 2
-S1 <- rWishart(1, 200, true_Sigma[1:2, 1:2])[,,1] / 200
-S2 <- rWishart(1, 200, true_Sigma[2:3, 2:3])[,,1] / 200
-dimnames(S1) <- list(var_names[1:2], var_names[1:2])
-dimnames(S2) <- list(var_names[2:3], var_names[2:3])
-
-S_list_chain <- list(S1 = S1, S2 = S2)
-nu_chain     <- c(S1 = 200, S2 = 200)
-
-# Free model: V1-V3 is NOT identified
-fit_free <- fit_covcomb(S_list_chain, nu_chain, n_factors = NULL, se_method = "none")
-
-# Factor model (k=1): V1-V3 IS identified
-fit_fa <- fit_covcomb(S_list_chain, nu_chain, n_factors = 1, se_method = "none")
-
-# Auto-selection picks the factor model
-fit_auto <- fit_covcomb(S_list_chain, nu_chain, se_method = "none")
-
-data.frame(
-  Model       = c("Free Sigma", "1-factor", "Auto"),
-  sigma_V1_V3 = round(c(
-    fit_free$Sigma_hat["V1", "V3"],
-    fit_fa$Sigma_hat["V1", "V3"],
-    fit_auto$Sigma_hat["V1", "V3"]
-  ), 4),
-  True_sigma_V1_V3 = round(true_Sigma["V1", "V3"], 4)
+```{r pattern_table}
+mk <- function(...) lapply(list(...), function(v) { m <- diag(length(v)); dimnames(m) <- list(v, v); m })
+V <- function(i) paste0("V", i)
+patterns <- list(
+  "3: blocks + bridge" = mk(V(1:4), V(5:8), V(c(2, 3, 6, 7))),
+  "5: chain"           = mk(V(1:3), V(2:4), V(4:6)),
+  "chain of pairs"     = mk(V(1:2), V(2:3), V(3:4))
 )
+do.call(rbind, lapply(names(patterns), function(nm) {
+  b <- identifiability_report(patterns[[nm]], n_factors = "auto")$by_k
+  data.frame(pattern = nm, b[b$k <= 2, ], row.names = NULL)
+}))
 ```
 
-The free model returns an arbitrary value for V1–V3 (depends on initialization). The factor model recovers an estimate close to the true value; auto-selection finds the same solution.
+
+
 
 ---
 
@@ -262,7 +272,7 @@ n_observed <- sum(cov_mat > 0, na.rm = TRUE) / 2
 sprintf("Directly observed pairs: %.1f%%", 100 * n_observed / n_pairs)
 ```
 
-Pairs with zero coverage are not directly identified under the free model. The factor model can still estimate them if the graph is connected and the factor structure provides a path.
+Pairs with zero coverage are not identified under the free model. Whether a factor model identifies them depends on k and the overlaps; `identifiability_report()` checks it.
 
 ---
 
@@ -280,11 +290,16 @@ cov_mat <- compute_coverage(S_list, nu)
 pct <- 100 * sum(cov_mat > 0, na.rm = TRUE) / sum(!is.na(cov_mat))
 sprintf("Coverage: %.1f%%", pct)
 
-# 3. Fit with auto-selection and inspect IC table
+# 3. Which never-observed pairs does each model determine?
+identifiability_report(S_list, n_factors = "auto")
+
+# 4. Fit with auto-selection; inspect the IC table (converged? pairs not established?)
 fit <- fit_covcomb(S_list, nu, se_method = "none")
 fit$ic_table
+fit$convergence$converged
+fit$identifiability$status
 
-# 4. Check condition number of result
+# 5. Check condition number of result
 kappa(fit$Sigma_hat)
 # > 1e6 → ill-conditioned; may need more overlap or larger nu
 ```
@@ -301,7 +316,7 @@ kappa(fit$Sigma_hat)
 
 3. **Overlap percentage:** More overlap → less imputation → smaller SEs for all methods.
 
-4. **Factor dimensionality:** If the true model has k* factors, fitting k < k* causes bias; fitting k > k* adds unnecessary parameters and inflates variance. Auto-selection by BIC guards against both errors.
+4. **Factor dimensionality:** If the true model has k* factors, fitting k < k* causes bias; fitting k > k* adds parameters and may leave never-observed pairs unidentified. BIC recovers k* when the degrees of freedom ν are right and the candidates are identified; it does not check identification, and its choice depends on ν (with a common ν, doubling it doubles every log-likelihood difference). When ν is uncertain — as for genomic relationship matrices — refit over a range of ν and report whether the choice changes.
 
 **Rule of thumb:** Aim for each variable to appear in at least 3 studies, with ≥ 40% overlap per study pair.
 
@@ -309,11 +324,9 @@ kappa(fit$Sigma_hat)
 
 ## Recommendations Summary
 
-**Use `n_factors = "auto"` (default) unless you have a specific reason to override.**
+**Check the design first** with `identifiability_report(S_list, n_factors = "auto")`. With full pairwise coverage the free model needs no assumption. With gaps, a factor model determines the missing pairs only when the design satisfies its conditions; report those values as resting on the factor model.
 
-When the data support the free model (all pairs observed), auto-selection typically finds it. When the data have gaps (chain patterns, block designs with bridges), auto-selection fits an appropriate factor model.
-
-Override the default only when:
+Override the default when:
 
 - You have strong domain knowledge about the factor dimensionality → use `n_factors = k`
 - You have confirmed full pairwise coverage and want the exact free-Σ MLE → use `n_factors = NULL`

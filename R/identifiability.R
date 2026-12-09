@@ -14,11 +14,9 @@
 #' Different initializations agree to machine precision on every jointly
 #' observed entry and disagree on these.
 #'
-#' Structured models supply an identifying assumption that can pin such entries
-#' down. The k-factor model does exactly this, provided the variables share
-#' factors through overlapping variables. That is a real resolution, not a
-#' cosmetic one, but the resulting value rests on the factor assumption rather
-#' than on direct observation, and should be reported that way.
+#' A k-factor model can determine some of these entries, depending on \eqn{k}
+#' and on how the studies overlap. Where it does, the value rests on the factor
+#' assumption rather than on direct observation, and should be reported that way.
 #'
 #' @param S_list Named list of covariance submatrices, as passed to
 #'   \code{\link{fit_covcomb}}. Only the \code{rownames} are used.
@@ -46,8 +44,43 @@
 #'   \item{k_max}{Saturation point \eqn{\lfloor(2p+1-\sqrt{8p+1})/2\rfloor},
 #'     beyond which a factor model adds no parameters relative to free-\eqn{\Sigma}.}
 #'   \item{n_factors}{The model encoding that was passed in.}
+#'   \item{status}{For the free model or an integer \code{n_factors}: character
+#'     matrix giving each entry's status, \code{"observed"}, \code{"identified"}
+#'     (never observed, but determined by the observed entries under the model),
+#'     \code{"not established"} (locally determined; a second solution with the
+#'     same fit is not excluded) or \code{"not identified"}. See Details.}
+#'   \item{by_k}{For \code{n_factors = "auto"}: for each \eqn{k} up to
+#'     \code{k_max}, the number of never-observed pairs in each status.}
+#'
+#' The data frame \code{unidentified_pairs} lists the pairs never jointly
+#' observed (the name is historical) and, for a given model, their \code{status}.
 #'
 #' @details
+#' \strong{Status under a factor model.} The statements are about generic
+#' loadings (no zero loadings, no exactly collinear rows).
+#' \itemize{
+#'   \item \eqn{k = 1} (exact): a never-observed pair \eqn{(i,j)} is identified
+#'     if and only if \eqn{i} and \eqn{j} are in the same connected component
+#'     of the co-observation graph and that component contains an odd cycle (for
+#'     example, any study with three or more variables), or \eqn{i} and \eqn{j}
+#'     lie on opposite sides of a bipartite component. Chains and stars of pairs
+#'     do not identify their unobserved pairs.
+#'   \item \eqn{k \ge 2} (sufficient): start from the studies with at least
+#'     \eqn{2k+1} variables; a study, or another such group, joins a group when
+#'     they share at least \eqn{k} variables (whose loadings must have rank
+#'     \eqn{k}). Pairs within one group are identified. Pairs outside every group
+#'     are "not identified" when a local (Jacobian) test shows that the observed
+#'     entries leave them free, and "not established" otherwise: with an overlap
+#'     of \eqn{k-1} variables there are two different solutions with the same
+#'     fit, which no local test can see.
+#' }
+#' \code{\link{fit_covcomb}} repeats the check with the fitted loadings: overlaps
+#' whose loadings are numerically rank deficient do not count, and the smallest
+#' ratio of the \eqn{k}-th to the first singular value among the overlaps used is
+#' reported (\code{fit$identifiability$min_overlap_ratio}). A small ratio means
+#' the identified entries rest on a weak overlap and are estimated imprecisely;
+#' with sampling noise it cannot tell a weak overlap from a rank-deficient one.
+#'
 #' One boundary case is worth knowing. If either conditional variance entering
 #' the feasible interval for \eqn{\Sigma_{ij}} is exactly zero, the entry is
 #' identified after all, forced by the positive-definiteness constraint alone.
@@ -133,6 +166,24 @@ identifiability_report <- function(S_list, n_factors = "auto") {
   observed_sets <- lapply(id_sets, function(ids) unname(id_map[ids]))
   connectivity <- .check_graph_connectivity(p, observed_sets)
 
+  # Status of each entry under the model (audit P8)
+  k_max <- .k_max(p)
+  status <- NULL
+  by_k <- NULL
+  if (identical(n_factors, "auto")) {
+    ks <- seq_len(max(k_max, 1L))
+    cnt <- t(vapply(ks, function(kk) .ident_counts(.ident_status(observed_sets, p, kk)),
+                    numeric(3L)))
+    by_k <- data.frame(k = ks, cnt, row.names = NULL)
+  } else {
+    kk <- if (.is_free_model(n_factors)) NULL else as.integer(n_factors)
+    status <- .ident_status(observed_sets, p, kk)
+    dimnames(status) <- list(all_ids, all_ids)
+  }
+  if (!is.null(status) && nrow(unidentified_pairs) > 0L) {
+    unidentified_pairs$status <- status[cbind(unidentified_pairs$var1, unidentified_pairs$var2)]
+  }
+
   structure(
     list(
       variables = all_ids,
@@ -147,8 +198,10 @@ identifiability_report <- function(S_list, n_factors = "auto") {
       unobserved_variables = unobserved,
       is_connected = connectivity$is_connected,
       n_components = connectivity$num_components,
-      k_max = .k_max(p),
-      n_factors = n_factors
+      k_max = k_max,
+      n_factors = n_factors,
+      status = status,
+      by_k = by_k
     ),
     class = "covcomb_identifiability"
   )
@@ -208,7 +261,14 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
     ))
   }
 
-  if (.is_free_model(x$n_factors)) {
+  if (identical(x$n_factors, "auto")) {
+    cat("\nNever-observed pairs by status, for each number of factors k:\n")
+    print(x$by_k, row.names = FALSE)
+    cat(paste0(
+      "\nidentified: determined by the observed entries under the k-factor model; they rest on\n",
+      "that assumption. not established: a second solution with the same fit is not excluded.\n",
+      "not identified: the observed entries leave them free. Use n_factors = k for the pairs.\n"))
+  } else if (.is_free_model(x$n_factors)) {
     cat(
       "\nModel: free Sigma. The log-likelihood is exactly flat in these ",
       "entries.\nTheir fitted values are determined by init_sigma, not by the ",
@@ -218,14 +278,24 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
       sep = ""
     )
     cat(sprintf(
-      "\nTo identify them, fit a factor model: fit_covcomb(..., n_factors = \"auto\")\n(k_max here is %d), or add a sample observing the pairs above.\n",
+      "\nA k-factor model identifies some of them only under conditions on k and the\noverlaps; identifiability_report(S_list, n_factors = k) checks them (k_max here\nis %d). Or add a sample observing the pairs above.\n",
       x$k_max
     ))
   } else {
+    cnt <- .ident_counts(x$status)
     cat(sprintf(
-      "\nModel: %s factor. These entries are identified through the factor\nstructure, not by direct observation, so they rest on that assumption.\nReport them as such, and where the design has redundancy, check the\nassumption rather than trusting it.\n",
-      if (identical(x$n_factors, "auto")) "auto-selected" else paste0("k = ", x$n_factors)
-    ))
+      "\nModel: %d factor%s. Of the never-observed pairs:\n  identified:      %d\n  not established: %d\n  not identified:  %d\n",
+      as.integer(x$n_factors), if (as.integer(x$n_factors) == 1L) "" else "s",
+      cnt[["n_identified"]], cnt[["n_not_established"]], cnt[["n_not_identified"]]))
+    if (cnt[["n_identified"]] > 0L) cat(paste0(
+      "Identified entries are determined by the observed ones under the factor model, not by\n",
+      "direct observation, so they rest on that assumption. Report them as such.\n"))
+    if (cnt[["n_not_established"]] > 0L) cat(paste0(
+      "Not established: locally determined, but the overlaps are too small to exclude a second\n",
+      "solution with the same fit (e.g. an overlap of k - 1 variables).\n"))
+    if (cnt[["n_not_identified"]] > 0L) cat(paste0(
+      "Not identified: the observed entries leave them free; fit_covcomb returns NA there.\n"))
+    cat("See $unidentified_pairs$status.\n")
   }
 
   invisible(x)
@@ -301,4 +371,154 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
     txt <- paste0(txt, ", ...")
   }
   txt
+}
+
+
+# -- Identification status of every entry (audit P8, T8) ------------------------
+#
+# Status of each entry of Sigma under the free model (k = NULL) or a k-factor model,
+# from the observation design `sets` (list of integer index vectors into 1..p):
+#   "observed"         the pair (or variance) is in some study;
+#   "identified"       never observed, determined by the observed entries:
+#                        k = 1: exact rule (T8 section 2): same connected component of the
+#                               co-observation graph, and the component has an odd cycle
+#                               or i, j lie on opposite sides of a bipartite component;
+#                        k >= 2: sufficient condition (T8 section 3, extended): groups start
+#                               from studies with >= 2k + 1 variables (Anderson-Rubin, generic);
+#                               a group absorbs a study, or merges with a group, sharing
+#                               variables I with rank(Lambda_I) = k (generic: |I| >= k).
+#                               A study joining a group gets its new loadings by regression,
+#                               Lambda_N' = (Lambda_I' Lambda_I)^-1 Lambda_I' Sigma_IN, so any
+#                               pair inside one group is determined;
+#   "not identified"   free model: every never-observed pair; k = 1: the rule fails;
+#                      k >= 2: the gradient of (Lambda Lambda')_ij is outside the row space
+#                      of the Jacobian of the observed off-diagonal entries at a generic
+#                      Lambda (then the fibre of equal fits moves the entry);
+#   "not established"  k >= 2, neither: locally identified, but a second solution with the
+#                      same fit (overlap of rank k - 1, T8) is not excluded.
+# With fitted loadings `Lambda` (k >= 2), a study counts as a starting group only if
+# sigma_k(Lambda_O) / sigma_1(Lambda_O) >= tol, and an overlap only if the same ratio for
+# Lambda_I is >= tol; otherwise its entries are "not established". tol (1e-6) catches only
+# numerical rank deficiency: with sampling noise a rank-deficient true overlap and a
+# full-rank but ill-conditioned one give similar fitted ratios (both ~0.04 at nu = 100), so
+# no threshold separates them. The smallest ratio used is returned as an attribute.
+.ident_status <- function(sets, p, k = NULL, Lambda = NULL, tol = 1e-6,
+                          max_jac = 2e7) {
+  co <- matrix(FALSE, p, p)
+  for (o in sets) co[o, o] <- TRUE
+  st <- matrix("observed", p, p)
+  st[!co] <- "not identified"
+  never <- !co & upper.tri(co)
+  if (is.null(k) || is.na(k) || !any(never)) return(st)
+  k <- as.integer(k)
+  U <- which(never, arr.ind = TRUE)
+  set_pair <- function(P, val) {
+    st[P] <<- val
+    st[P[, 2:1, drop = FALSE]] <<- val
+  }
+  adj <- co
+  diag(adj) <- FALSE
+
+  if (k == 1L) {
+    comp <- side <- integer(p)
+    odd <- logical()
+    for (v in seq_len(p)) if (!comp[v]) {
+      cc <- length(odd) + 1L
+      odd <- c(odd, FALSE)
+      comp[v] <- cc
+      side[v] <- 1L
+      q <- v
+      while (length(q)) {
+        u <- q[1]; q <- q[-1]
+        for (w in which(adj[u, ])) {
+          if (!comp[w]) { comp[w] <- cc; side[w] <- -side[u]; q <- c(q, w) }
+          else if (side[w] == side[u]) odd[cc] <- TRUE
+        }
+      }
+    }
+    i <- U[, 1]; j <- U[, 2]
+    obs_var <- diag(co)
+    ok <- comp[i] == comp[j] & (odd[comp[i]] | side[i] != side[j]) & obs_var[i] & obs_var[j]
+    set_pair(U[ok, , drop = FALSE], "identified")
+    return(st)
+  }
+
+  # k >= 2. Generic local test.
+  E <- which(co & upper.tri(co), arr.ind = TRUE)
+  loc <- rep(NA, nrow(U))
+  if (as.numeric(nrow(E) + nrow(U)) * p * k <= max_jac) {
+    L <- matrix(sin(1.37 * seq_len(p * k) + 0.71) + 0.1 * cos(0.53 * seq_len(p * k)), p)
+    grad <- function(P) {
+      J <- matrix(0, nrow(P), p * k)
+      for (f in seq_len(k)) {
+        J[cbind(seq_len(nrow(P)), P[, 1] + (f - 1) * p)] <- L[P[, 2], f]
+        J[cbind(seq_len(nrow(P)), P[, 2] + (f - 1) * p)] <- L[P[, 1], f]
+      }
+      J
+    }
+    G <- grad(U)
+    res <- G
+    if (nrow(E) > 0L) {
+      sv <- svd(grad(E), nu = 0)
+      V <- sv$v[, sv$d > 1e-8 * sv$d[1], drop = FALSE]
+      res <- G - (G %*% V) %*% t(V)
+    }
+    loc <- sqrt(rowSums(res^2)) <= 1e-6 * pmax(sqrt(rowSums(G^2)), .Machine$double.eps)
+  }
+
+  # Sufficient condition: grow groups.
+  min_ratio <- Inf
+  full_rank <- function(I) {
+    if (length(I) < k) return(FALSE)
+    if (is.null(Lambda)) return(TRUE)
+    d <- svd(Lambda[I, , drop = FALSE], 0, 0)$d
+    ok <- length(d) >= k && d[1] > 0 && d[k] / d[1] >= tol
+    if (ok) min_ratio <<- min(min_ratio, d[k] / d[1])
+    ok
+  }
+  groups <- Filter(function(o) length(o) >= 2L * k + 1L && full_rank(o), lapply(sets, unique))
+  changed <- length(groups) > 0L
+  while (changed) {
+    changed <- FALSE
+    # merge groups
+    g <- 1L
+    while (g < length(groups)) {
+      h <- g + 1L
+      while (h <= length(groups)) {
+        if (full_rank(intersect(groups[[g]], groups[[h]]))) {
+          groups[[g]] <- union(groups[[g]], groups[[h]])
+          groups[[h]] <- NULL
+          changed <- TRUE
+        } else h <- h + 1L
+      }
+      g <- g + 1L
+    }
+    # studies join groups
+    for (g in seq_along(groups)) for (o in sets) {
+      if (all(o %in% groups[[g]])) next
+      if (full_rank(intersect(o, groups[[g]]))) {
+        groups[[g]] <- union(groups[[g]], o)
+        changed <- TRUE
+      }
+    }
+  }
+  in_group <- rep(FALSE, nrow(U))
+  for (gr in groups) in_group <- in_group | (U[, 1] %in% gr & U[, 2] %in% gr)
+
+  stat <- ifelse(in_group, "identified",
+                 ifelse(!is.na(loc) & !loc, "not identified", "not established"))
+  for (val in unique(stat)) set_pair(U[stat == val, , drop = FALSE], val)
+  # Smallest sigma_k / sigma_1 of fitted loadings among the studies and overlaps used
+  # (weak overlaps: the entries rest on a nearly rank-deficient overlap).
+  if (!is.null(Lambda) && any(in_group)) attr(st, "min_overlap_ratio") <- min_ratio
+  st
+}
+
+# Counts of the never-observed pairs by status.
+.ident_counts <- function(st) {
+  up <- st[upper.tri(st)]
+  up <- up[up != "observed"]
+  c(n_identified = sum(up == "identified"),
+    n_not_established = sum(up == "not established"),
+    n_not_identified = sum(up == "not identified"))
 }

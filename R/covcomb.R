@@ -48,7 +48,12 @@ print.covcomb <- function(x, ...) {
     nrow(x$Sigma_hat), ncol(x$Sigma_hat)
   ))
   cat(sprintf("  Mean diagonal: %.4f\n", mean(diag(x$Sigma_hat))))
-  cat(sprintf("  Condition number: %.2e\n", kappa(x$Sigma_hat, exact = FALSE)))
+  n_na <- sum(is.na(x$Sigma_hat[upper.tri(x$Sigma_hat)]))
+  if (n_na > 0L) {
+    cat(sprintf("  %d never-jointly-observed pairs returned as NA (see $identifiability)\n", n_na))
+  } else {
+    cat(sprintf("  Condition number: %.2e\n", kappa(x$Sigma_hat, exact = FALSE)))
+  }
   if (!is.null(x$Sigma_se)) {
     cat(sprintf("  Mean SE: %.4f\n", mean(x$Sigma_se, na.rm = TRUE)))
   }
@@ -75,9 +80,11 @@ print.covcomb <- function(x, ...) {
 summary.covcomb <- function(object, ...) {
   print(object)
 
-  cat("\nEigenvalue spectrum (Sigma_hat):\n")
-  eig_sigma <- eigen(object$Sigma_hat, symmetric = TRUE, only.values = TRUE)$values
-  print(summary(eig_sigma))
+  if (!anyNA(object$Sigma_hat)) {
+    cat("\nEigenvalue spectrum (Sigma_hat):\n")
+    eig_sigma <- eigen(object$Sigma_hat, symmetric = TRUE, only.values = TRUE)$values
+    print(summary(eig_sigma))
+  }
 
   if (!is.null(object$Sigma_se)) {
     cat(sprintf("\nStandard errors (method: %s):\n", object$se_method))
@@ -96,7 +103,10 @@ summary.covcomb <- function(object, ...) {
         100 * idf$fraction_unidentified
       ))
       if (identical(idf$model, "free")) {
-        cat("  Under free Sigma these entries reflect init_sigma, not data.\n")
+        cat(switch(if (is.null(object$unobserved)) "start" else object$unobserved,
+          na = "  Under free Sigma the data say nothing about them; returned as NA.\n",
+          maxdet = "  Filled by max-det completion (conditional independence assumed).\n",
+          start = "  Under free Sigma these entries reflect init_sigma, not data.\n"))
       } else {
         cat("  These entries rest on the factor assumption, not observation.\n")
       }
@@ -139,8 +149,13 @@ fitted.covcomb <- function(object, ...) {
 #'
 #' @param S_list Named list of sample covariance matrices (e.g., from \code{cov(X)}).
 #'   Each matrix is a principal submatrix with row/column names identifying observed variables.
-#' @param nu Named numeric vector of degrees of freedom (sample sizes) for each sample.
-#'   Must be at least the number of observed variables for each corresponding sample.
+#' @param nu Named numeric vector of degrees of freedom for each sample (for a sample
+#'   covariance matrix, the sample size minus 1). A single sample may have fewer degrees of
+#'   freedom than variables (a singular input); what matters is that, for each sample's
+#'   variable set, the total \code{nu} of the samples observing all of it is at least its
+#'   size (the fit warns otherwise). Estimates, standard errors and model choice depend on
+#'   \code{nu}; for inputs without an exact value (e.g. genomic relationship matrices),
+#'   check how results change with it.
 #' @param scale_method Scaling method: \code{"none"} (default) or \code{"estimate"}
 #' @param alpha_normalization Normalization method for scale factors when
 #'   \code{scale_method = "estimate"}. Options:
@@ -153,12 +168,21 @@ fitted.covcomb <- function(object, ...) {
 #'   This parameter is ignored when \code{scale_method = "none"}.
 #' @param init_sigma Initial covariance matrix or initialization method
 #'   (\code{"avg_padded"} or \code{"identity"})
+#'   A matrix with dimnames is matched to the variables by name; an unnamed
+#'   matrix is taken in the order of the sorted variable names (the order of
+#'   \code{Sigma_hat}). Under the free model, entries for pairs never observed
+#'   together keep values determined by this start.
 #' @param control List of control parameters:
 #'   \itemize{
 #'     \item \code{max_iter}: Maximum iterations (default: 500)
 #'     \item \code{tol}: Convergence tolerance (default: 1e-7)
 #'     \item \code{ridge}: Ridge parameter for stability (default: 1e-8)
 #'     \item \code{min_eigen}: Minimum eigenvalue threshold (default: 1e-10)
+#'     \item \code{overlap_tol}: Factor models: smallest ratio of the \eqn{k}-th to
+#'       the first singular value of the fitted loadings of a study or of an overlap
+#'       for it to count in the identification check (default: 1e-6, numerical rank
+#'       deficiency only; a warning is given when the smallest ratio used is below 0.1); see
+#'       \code{\link{identifiability_report}}
 #'     \item \code{bootstrap}: Optional list controlling bootstrap SE computation with elements:
 #'       \itemize{
 #'         \item \code{B}: Number of bootstrap replicates (default: 200)
@@ -175,7 +199,10 @@ fitted.covcomb <- function(object, ...) {
 #'       }
 #'   }
 #' @param se_method Standard error method: \code{"none"}, \code{"plugin"} (default),
-#'   \code{"bootstrap"}, or \code{"sem"} (experimental).
+#'   \code{"information"} (free model; exact expected information),
+#'   \code{"bootstrap"}, or \code{"sem"} (deprecated; use \code{"information"}). Entries the design does not identify
+#'   (never-observed pairs in the free model; for factor models, entries not
+#'   determined by the co-observed ones) get \code{NA} under every method.
 #' @param n_factors Number of latent factors for the covariance model. Controls
 #'   how the combined covariance is parameterized:
 #'   \itemize{
@@ -186,50 +213,54 @@ fitted.covcomb <- function(object, ...) {
 #'           are returned. \strong{Recommended for most users.}
 #'     \item Integer \eqn{k \geq 1}: Fit a k-factor model
 #'           \eqn{\Sigma = \Lambda\Lambda^\top + \Psi} with Rubin-Thayer EM.
-#'           Factor models identify covariances between variables that are never
-#'           jointly observed in any study, provided they share factors through
-#'           overlapping variables.
+#'           A factor model can determine covariances between variables never
+#'           jointly observed, depending on \eqn{k} and the overlaps: for \eqn{k = 1},
+#'           when the co-observation graph has an odd cycle (e.g. a study of three
+#'           variables) in the relevant component; for \eqn{k \ge 2}, for example
+#'           studies of at least \eqn{2k+1} variables linked by overlaps of at least
+#'           \eqn{k}. \code{fit$identifiability$status} gives each entry's status;
+#'           entries "not identified" are \code{NA} (see \code{unobserved}) and
+#'           a warning lists those "not established".
 #'     \item \code{NULL} or \code{"free"}: Fit the unconstrained free-\eqn{\Sigma}
 #'           model. This is the original CovCombR algorithm. It is only identifiable
 #'           when every variable pair \eqn{(i,j)} is jointly observed in at least
 #'           one study. Use with caution on chain-pattern designs.
 #'   }
+#' @param unobserved What the free model returns for pairs of variables never
+#'   observed in the same study. The observed-data likelihood does not depend
+#'   on these entries, so the data say nothing about them.
+#'   \itemize{
+#'     \item \code{"na"} (default): \code{NA} in \code{Sigma_hat},
+#'           \code{S_hat} and the standard errors.
+#'     \item \code{"maxdet"}: the maximum-determinant completion of the
+#'           identified entries. Its precision matrix is zero at these pairs,
+#'           so it assumes the two variables are conditionally independent
+#'           given all others. An assumption, not an estimate; standard errors
+#'           there are \code{NA}.
+#'     \item \code{"start"}: the values the EM iteration leaves from
+#'           \code{init_sigma} (behaviour up to 1.7.1). The default identity
+#'           start shrinks them towards 0. Standard errors there are \code{NA}.
+#'   }
+#'   Factor models: \code{"na"} returns \code{NA} for entries the k-factor model
+#'   does not identify (\code{fit$identifiability$status}); the other two keep
+#'   the fitted value.
 #'   The saturation point (beyond which additional factors add no new parameters
 #'   relative to free-\eqn{\Sigma}) is \eqn{k_{\max} = \lfloor(2p+1-\sqrt{8p+1})/2\rfloor}.
 #'
 #' @section Standard Error Method Selection:
 #'
-#' Choose the appropriate SE method based on your needs:
-#'
 #' \describe{
-#'   \item{\strong{plugin}}{
-#'     Fast Fisher information-based SEs. \strong{Anti-conservative} for imputed entries.
-#'     \itemize{
-#'       \item Use for: Quick diagnostics, large samples (ν >> p)
-#'       \item Runtime: O(p³)
-#'       \item Caveat: Underest imates uncertainty for entries with missing data
-#'       \item Returns NA for never-jointly-observed pairs (honest uncertainty)
-#'     }
-#'   }
-#'   \item{\strong{bootstrap}}{
-#'     Parametric bootstrap (Wishart resampling). \strong{Most reliable.}
-#'     \itemize{
-#'       \item Use for: Publication, formal inference, hypothesis testing
-#'       \item Runtime: O(B × K × p³). Recommended B = 200
-#'       \item Accounts for both sampling variance AND imputation uncertainty
-#'       \item Valid for all entries, including never-observed pairs
-#'     }
-#'   }
-#'   \item{\strong{sem}}{
-#'     Supplemented EM (Meng & Rubin, 1991). \strong{Experimental.}
-#'     \itemize{
-#'       \item Use for: Large problems where bootstrap too slow (p > 100)
-#'       \item Runtime: O(p⁴) for rate matrix computation
-#'       \item Must validate against bootstrap on subset
-#'       \item Check diagnostics: condition number, min eigenvalue
-#'     }
-#'   }
+#'   \item{\strong{plugin} (default)}{Closed form, instant; free and factor models. Upper
+#'     bound on the exact SE with fixed scales (exact with complete data); can be too small
+#'     with \code{scale_method = "estimate"}.}
+#'   \item{\strong{information}}{Exact (expected information), including the scale factors
+#'     when estimated. Free model only.}
+#'   \item{\strong{bootstrap}}{Parametric Wishart bootstrap; free and factor models. The only
+#'     method giving SEs for never-observed entries that a factor model identifies; valid
+#'     only under the fitted model.}
+#'   \item{\strong{sem}}{Deprecated; use \code{"information"}.}
 #' }
+#' Every method returns \code{NA} for entries the design does not identify.
 #'
 #' See \code{vignette("standard-errors")} for detailed comparison and selection guide.
 #'
@@ -241,53 +272,50 @@ fitted.covcomb <- function(object, ...) {
 #' }
 #'
 #' \strong{Standard Errors:}
+#' Under every method, entries the design does not identify get \code{NA}: pairs never
+#' observed together in the free model; for a factor model, never-observed entries not
+#' determined by the co-observed ones (for example \eqn{\sigma_{13}} in a one-factor fit
+#' of the chain \{1, 2\}, \{2, 3\}).
 #' \itemize{
-#'   \item \code{"plugin"}: Fast, using the closed-form Wishart variance with per-entry
-#'         coverage weights. \strong{Important:} Plugin SEs assume complete data and
-#'         only account for sampling variance, not EM imputation uncertainty. They may
-#'         substantially underestimate true uncertainty for entries with missing data.
-#'         Returns \code{NA} for entries never jointly observed. Use for exploratory
-#'         analysis only.
-#'   \item \code{"bootstrap"}: Parametric bootstrap that simulates new incomplete Wishart
-#'         samples from the fitted model \code{B} times and refits the EM algorithm for
-#'         each replicate. Accounts for both sampling variance and imputation uncertainty.
-#'         \strong{Recommended for formal inference and hypothesis testing.}
-#'   \item \code{"sem"} (experimental): Supplemented EM method (Meng & Rubin, 1991) that
-#'         computes asymptotic standard errors using the observed information matrix.
-#'         Faster than bootstrap but may be less reliable for small samples or weak overlap.
-#'         Uses log-Cholesky parameterization and finite differences to estimate the EM
-#'         rate matrix. Returns diagnostic information (condition number, eigenvalues).
-#'         \strong{Use with caution and validate against bootstrap for critical applications.}
+#'   \item \code{"plugin"}: closed-form Wishart variance with per-entry coverage
+#'         weights, \eqn{(\Sigma_{ij}^2 + \Sigma_{ii}\Sigma_{jj}) / N_{ij}}. With the scales
+#'         fixed this is an upper bound on the asymptotic standard error: exact for
+#'         completely observed data, conservative with missing data (the pooled
+#'         estimator it describes is unbiased, and the maximum likelihood estimator is at
+#'         least as precise). With \code{scale_method = "estimate"} it ignores the
+#'         uncertainty in the scales and can be too small.
+#'   \item \code{"information"} (free model): exact expected information of the
+#'         observed-data likelihood in the jointly observed entries, and in the scales when
+#'         they are estimated (with the normalisation as a constraint). Closed form; the
+#'         cost grows with the square of the number of observed entries (limit 5000).
+#'   \item \code{"bootstrap"}: parametric bootstrap that simulates new incomplete Wishart
+#'         samples from the fitted model \code{B} times and refits the same model.
+#'         Replicates that do not converge are kept and counted
+#'         (\code{fit$bootstrap$not_converged}). Model selection under
+#'         \code{n_factors = "auto"} is not repeated, so its uncertainty is not included.
+#'   \item \code{"sem"} (deprecated; use \code{"information"}): Supplemented EM
+#'         (Meng & Rubin, 1991), observed information from finite differences of the EM
+#'         map in a log-Cholesky parameterisation.
 #' }
 #'
-#' Built-in bootstrap SEs can be requested with \code{se_method = "bootstrap"}. The algorithm generates
-#' \code{B} synthetic datasets (default: 200) matching the original missing-pattern structure, refits the EM model for each
-#' replicate, and reports the empirical standard deviation of the resulting covariance estimates.
-#' Bootstrap behaviour can be customised through \code{control$bootstrap}; see the argument details.
-#'
-#' SEM standard errors can be requested with \code{se_method = "sem"}. This method is experimental
-#' and provides fast asymptotic approximations. Control parameters can be specified via
-#' \code{control$sem} with elements \code{h} (finite difference step, default 1e-6) and
-#' \code{ridge} (regularization, default uses \code{control$ridge}).
+#' Bootstrap behaviour can be customised through \code{control$bootstrap}; see the
+#' argument details. SEM controls: \code{control$sem} with \code{h} (finite difference
+#' step, default 1e-6) and \code{ridge}.
 #'
 #' @return Object of class \code{covcomb} containing:
 #' \item{Sigma_hat}{Estimated combined covariance matrix. This is the primary output,
 #'   at the same scale as the input sample covariances. Use this for downstream analysis
 #'   and prediction, or with \code{Sigma_se} for inference.}
-#' \item{S_hat}{Rescaled presentation of \code{Sigma_hat}. When \code{scale_method = "none"}
-#'   or \code{alpha_normalization = "geometric"}, this equals \code{Sigma_hat}. When
-#'   \code{scale_method = "estimate"} with \code{alpha_normalization = "arithmetic"},
-#'   this equals \eqn{S\_hat\_scale \times \Sigma_{hat}}. Users should primarily use
-#'   \code{Sigma_hat} for analysis; \code{S_hat} is provided for compatibility.}
-#' \item{S_hat_scale}{Scalar rescaling factor applied to Sigma_hat. Equals 1 when
-#'   \code{scale_method = "none"} or \code{alpha_normalization = "geometric"}.}
+#' \item{S_hat}{Equal to \code{Sigma_hat} (kept for compatibility). The scale factors are
+#'   normalised to geometric or arithmetic mean 1, so \code{S_hat_scale} is 1.}
+#' \item{S_hat_scale}{Always 1 (see \code{S_hat}).}
 #' \item{alpha_hat}{Scale factors for each input sample. Equals 1 when \code{scale_method != "estimate"}.}
 #' \item{Sigma_se}{Standard error matrix on the per-df scale (if \code{se_method != "none"}).
 #'   This provides standard errors for \code{Sigma_hat}.}
 #' \item{S_hat_se}{Standard error matrix on the data scale (if \code{se_method != "none"})}
 #' \item{bootstrap}{Bootstrap metadata (if \code{se_method = "bootstrap"})}
 #' \item{bootstrap_samples}{Bootstrap covariance estimates (if \code{retain_samples = TRUE})}
-#' \item{sem}{SEM diagnostics (if \code{se_method = "sem"}), including:
+#' \item{sem}{SEM diagnostics (if \code{se_method = "sem"}, deprecated), including:
 #'   \itemize{
 #'     \item \code{I_obs}: Observed information matrix in log-Cholesky parameterization
 #'     \item \code{I_com}: Complete-data information matrix
@@ -313,7 +341,10 @@ fitted.covcomb <- function(object, ...) {
 #'   was fitted.}
 #' \item{ic_table}{Data frame comparing all candidate models when
 #'   \code{n_factors = "auto"}, with columns \code{n_factors}, \code{loglik},
-#'   \code{n_params}, \code{AIC}, \code{BIC}, \code{selected}.}
+#'   \code{n_params}, \code{AIC}, \code{BIC}, \code{converged},
+#'   \code{n_not_established} and \code{n_not_identified} (never-observed pairs
+#'   the candidate does not determine; see \code{\link{identifiability_report}}),
+#'   \code{selected}. Candidates are marked, not excluded.}
 #' \item{call}{Matched call}
 #'
 #' @section Understanding Outputs:
@@ -325,19 +356,14 @@ fitted.covcomb <- function(object, ...) {
 #'   \item \code{$Sigma_se} - Standard errors on Sigma_hat (if \code{se_method != "none"}).
 #' }
 #'
-#' \strong{ALTERNATIVE SCALE PRESENTATION:}
-#' \itemize{
-#'   \item \code{$S_hat} - Rescaled version of Sigma_hat. Access via \code{fitted(fit)}.
-#'   \item When \code{scale_method = "none"}: identical to Sigma_hat
-#'   \item When \code{scale_method = "estimate"} with \code{alpha_normalization = "geometric"}: identical to Sigma_hat
-#'   \item When \code{scale_method = "estimate"} with \code{alpha_normalization = "arithmetic"}: rescaled by mean(alpha)
-#'   \item \code{$S_hat_se} - Standard errors on S_hat (rescaled from Sigma_se).
-#' }
+#' \strong{S_hat:} \code{$S_hat} (\code{fitted(fit)}) and \code{$S_hat_se} equal
+#' \code{Sigma_hat} and \code{Sigma_se}: the scale factors are normalised to mean 1.
 #'
 #' \strong{SCALE PARAMETERS (when scale_method = "estimate"):}
 #' \itemize{
 #'   \item \code{$alpha_hat} - Per-study scale factors showing relative scaling across studies.
 #'   \item Interpretation: Study k's data contributes with scale alpha_k × common Sigma.
+#'   \item Ratios alpha_k / alpha_l are identified only for studies connected through shared variables.
 #'   \item All equal to 1 when \code{scale_method = "none"}.
 #'   \item Normalized by geometric mean (default) or arithmetic mean.
 #' }
@@ -379,30 +405,28 @@ fitted.covcomb <- function(object, ...) {
 #' S_list <- list(sample1 = S1, sample2 = S2, sample3 = S3)
 #' nu <- c(sample1 = 50, sample2 = 60, sample3 = 55)
 #'
-#' # Fit model
-#' fit <- fit_covcomb(S_list, nu, se_method = "plugin")
+#' # Which never-observed pairs can a model determine?
+#' identifiability_report(S_list, n_factors = 1)
+#'
+#' # Free model with exact standard errors; never-observed pairs are NA
+#' fit <- fit_covcomb(S_list, nu, n_factors = NULL, se_method = "information")
 #' print(fit)
+#' round(fit$Sigma_hat, 2)
+#' round(fit$Sigma_se, 3)
 #'
-#' # Extract combined covariance estimate (same scale as input sample covariances)
-#' Sigma_combined <- fit$Sigma_hat # or coef(fit) or fit$S_hat
+#' # One-factor model: also estimates the never-observed pairs it identifies.
+#' # (The multi-start check, control$n_check_starts, is switched off here for speed;
+#' # the report above shows these pairs are identified.)
+#' fit1 <- fit_covcomb(S_list, nu, n_factors = 1, se_method = "plugin",
+#'                     control = list(n_check_starts = 0))
+#' fit1$identifiability$status
 #'
-#' # The output is at the same scale as input sample covariances
-#' # Compare to true population covariance
-#' print(Sigma_combined)
-#' print(true_Sigma)
-#'
-#' # Standard errors (if requested)
-#' if (!is.null(fit$Sigma_se)) {
-#'   print(fit$Sigma_se)
+#' \donttest{
+#' # Automatic choice of the number of factors by BIC (fits k = 1, ..., k_max and
+#' # the free model; slower)
+#' fit_auto <- fit_covcomb(S_list, nu, se_method = "none")
+#' fit_auto$ic_table
 #' }
-#'
-#' # Bootstrap standard errors (more accurate, ~100x slower)
-#' # fit_boot <- fit_covcomb(
-#' #   S_list, nu,
-#' #   se_method = "bootstrap",
-#' #   control = list(bootstrap = list(B = 200, seed = 2025, progress = TRUE))
-#' # )
-#' # fit_boot$Sigma_se  # Bootstrap SEs on per-df scale
 
 #'
 #' @export
@@ -413,13 +437,20 @@ fit_covcomb <- function(S_list, nu,
                         init_sigma = "identity",
                         control = list(),
                         se_method = "plugin",
-                        n_factors = "auto") {
+                        n_factors = "auto",
+                        unobserved = "na") {
   call <- match.call()
   if (identical(n_factors, "free")) n_factors <- NULL
+  unobserved <- match.arg(unobserved, c("na", "maxdet", "start"))
 
   scale_method <- match.arg(scale_method, c("none", "estimate"))
   alpha_normalization <- match.arg(alpha_normalization, c("geometric", "arithmetic"))
-  se_method <- match.arg(se_method, c("none", "plugin", "bootstrap", "sem"))
+  se_method <- match.arg(se_method, c("none", "plugin", "information", "bootstrap", "sem"))
+
+  # Validate and normalise inputs (shared with fit_fa_em)
+  v <- .validate_inputs(S_list, nu)
+  S_list <- v$S_list
+  nu <- v$nu
 
   # Dispatch to factor model if n_factors requested
   if (!is.null(n_factors)) {
@@ -429,7 +460,8 @@ fit_covcomb <- function(S_list, nu,
         scale_method = scale_method,
         alpha_normalization = alpha_normalization,
         init_sigma = init_sigma,
-        control = control
+        control = control,
+        unobserved = unobserved
       )
     } else {
       k <- as.integer(n_factors)
@@ -454,6 +486,21 @@ fit_covcomb <- function(S_list, nu,
 
     se_n_factors <- if (identical(fa_result$model, "factor")) fa_result$n_factors else NULL
 
+    # Identification status of each entry (audit P8, T8): design rule, then the
+    # sufficient condition rechecked with the fitted loadings.
+    is_factor <- identical(fa_result$model, "factor")
+    ident_fa <- NULL
+    if (is_factor) {
+      sets_fa <- lapply(internal_data_fa$samples, function(s) s$O_k)
+      ids_fa <- internal_data_fa$all_ids
+      ov_tol <- if (!is.null(control$overlap_tol)) control$overlap_tol else 1e-6
+      status_fa <- .ident_status(sets_fa, internal_data_fa$p, fa_result$n_factors,
+                                 Lambda = fa_result$Lambda_hat[ids_fa, , drop = FALSE],
+                                 tol = ov_tol)
+      dimnames(status_fa) <- list(ids_fa, ids_fa)
+      ident_fa <- status_fa != "not identified"
+    }
+
     fa_result <- .attach_se(
       fa_result,
       se_method = se_method,
@@ -465,47 +512,72 @@ fit_covcomb <- function(S_list, nu,
       control = control,
       ctrl = ctrl,
       coverage_mat = coverage_mat_fa,
-      n_factors = se_n_factors
+      n_factors = se_n_factors,
+      ident = ident_fa
     )
 
-    # Entries never jointly observed are identified here through the factor
-    # structure rather than by direct observation. Say so, instead of letting
-    # the user assume the data determined them.
-    unid_fa <- .unidentified_from_coverage(
-      coverage_mat_fa, internal_data_fa$all_ids
-    )
+    # The auto path may return the free candidate, which carries its own report.
+    if (!is_factor) return(fa_result)
+
+    unid_fa <- .unidentified_from_coverage(coverage_mat_fa, ids_fa)
+    cnt <- .ident_counts(status_fa)
+    if (nrow(unid_fa$pairs) > 0L) {
+      unid_fa$pairs$status <- status_fa[cbind(unid_fa$pairs$var1, unid_fa$pairs$var2)]
+    }
     fa_result$identifiability <- list(
       n_unidentified_pairs = unid_fa$n,
       n_total_pairs = unid_fa$total,
       fraction_unidentified = unid_fa$fraction,
       unidentified_pairs = unid_fa$pairs,
       never_mask = unid_fa$mask,
+      status = status_fa,
+      n_identified = cnt[["n_identified"]],
+      n_not_established = cnt[["n_not_established"]],
+      n_not_identified = cnt[["n_not_identified"]],
+      min_overlap_ratio = attr(status_fa, "min_overlap_ratio"),
       model = "factor"
     )
 
+    # Entries the k-factor model does not identify: NA by default, as for the free
+    # model (decision 2026-11-29); unobserved = "maxdet" or "start" keep the fitted value.
+    if (unobserved == "na" && cnt[["n_not_identified"]] > 0L) {
+      bad <- status_fa == "not identified"
+      fa_result$Sigma_hat[bad] <- NA_real_
+      fa_result$S_hat[bad] <- NA_real_
+    }
+
     if (unid_fa$n > 0L) {
-      message(sprintf(
-        paste0(
-          "Note: %d of %d variable pairs (%.1f%%) are never jointly observed ",
-          "(e.g. %s). The factor model identifies these entries through shared ",
-          "factors, so they rest on the factor assumption rather than on ",
-          "direct observation. Call identifiability_report() for the full list."
-        ),
-        unid_fa$n, unid_fa$total, 100 * unid_fa$fraction,
-        .format_pairs(unid_fa$pairs)
-      ))
+      k_fa <- fa_result$n_factors
+      head_txt <- sprintf(
+        "%d of %d variable pairs (%.1f%%) are never jointly observed. Under the %d-factor model: ",
+        unid_fa$n, unid_fa$total, 100 * unid_fa$fraction, k_fa)
+      parts <- character()
+      pick <- function(val) unid_fa$pairs[unid_fa$pairs$status == val, , drop = FALSE]
+      if (cnt[["n_identified"]] > 0L) parts <- c(parts, sprintf(
+        "%d identified by the observed entries (they rest on the factor assumption)",
+        cnt[["n_identified"]]))
+      if (cnt[["n_not_established"]] > 0L) parts <- c(parts, sprintf(
+        "%d not established (e.g. %s): locally determined, but the overlaps are too small or too weak to exclude a second solution with the same fit",
+        cnt[["n_not_established"]], .format_pairs(pick("not established"))))
+      if (cnt[["n_not_identified"]] > 0L) parts <- c(parts, sprintf(
+        "%d not identified (e.g. %s): the observed entries leave them free; %s",
+        cnt[["n_not_identified"]], .format_pairs(pick("not identified")),
+        if (unobserved == "na") "returned as NA" else "their values depend on the start; do not interpret them"))
+      mor <- attr(status_fa, "min_overlap_ratio")
+      weak <- cnt[["n_identified"]] > 0L && !is.null(mor) && mor < 0.1
+      txt <- paste0(head_txt, paste(parts, collapse = "; "),
+                    if (weak) sprintf(paste0(". The identified entries rest on a weak overlap (smallest ",
+                      "singular-value ratio of overlap loadings %.3f): they are estimated imprecisely, and ",
+                      "the data cannot rule out an overlap of lower rank, under which they are not identified"), mor) else "",
+                    ". See fit$identifiability$status and identifiability_report().")
+      if (cnt[["n_not_established"]] + cnt[["n_not_identified"]] > 0L || weak) {
+        warning(txt, call. = FALSE)
+      } else {
+        message("Note: ", txt)
+      }
     }
 
     return(fa_result)
-  }
-
-  # Validate inputs
-  stopifnot(is.list(S_list), !is.null(names(S_list)))
-  stopifnot(is.numeric(nu), !is.null(names(nu)))
-  stopifnot(all(names(S_list) %in% names(nu)))
-  nu <- nu[names(S_list)]
-  if (any(is.na(nu))) {
-    stop("Degrees of freedom vector must include entries for all samples in S_list.", call. = FALSE)
   }
 
   # Set controls
@@ -529,9 +601,15 @@ fit_covcomb <- function(S_list, nu,
       ),
       "Variables in different components cannot be jointly estimated. ",
       "Consider using only samples that observe overlapping variable sets.",
+      if (scale_method == "estimate") paste0(
+        " With scale_method = \"estimate\", the scale factors alpha_k are identified only ",
+        "within each component: their ratios across components depend on the start.") else "",
       call. = FALSE
     )
   }
+
+  # Existence of a maximiser (T6)
+  .check_pooled_rank(internal_data)
 
   # Initialize
   sigma_current <- .initialize_sigma(internal_data, init_sigma)
@@ -550,7 +628,17 @@ fit_covcomb <- function(S_list, nu,
   # Compute total degrees of freedom for normalization
   total_nu <- sum(sapply(internal_data$samples, function(s) s$nu))
 
+  # Stopping rule (audit P4, T3 section 5). EM converges linearly; the step
+  # size understates the distance to the fixed point by about 1/(1 - rate).
+  # Steps are measured on entries of co-observed pairs only (the others are
+  # not determined by the data) and on log alpha when scales are estimated.
+  co_obs <- .compute_coverage(internal_data) > 0
+  steps <- numeric(0)
+  rate <- NA_real_
+  est_distance <- NA_real_
+
   for (i in 1:ctrl$max_iter) {
+    alpha_old <- vapply(internal_data$samples, function(s) s$alpha_k, numeric(1))
     # E-step
     w_tilde_list <- lapply(internal_data$samples, function(s) {
       .e_step_k(sigma_current, s, ctrl$ridge)
@@ -564,9 +652,14 @@ fit_covcomb <- function(S_list, nu,
     # Ensure PD
     sigma_new <- .project_to_pd(sigma_new, ctrl$min_eigen)
 
-    denom <- max(norm(sigma_current, "F"), .Machine$double.eps)
-    rel_change <- norm(sigma_new - sigma_current, "F") / denom
-    loglik <- .compute_loglik(sigma_new, internal_data)
+    denom <- max(sqrt(sum(sigma_current[co_obs]^2)), .Machine$double.eps)
+    rel_change <- sqrt(sum((sigma_new - sigma_current)[co_obs]^2)) / denom
+    if (scale_method == "estimate") {
+      alpha_new <- vapply(internal_data$samples, function(s) s$alpha_k, numeric(1))
+      rel_change <- max(rel_change, max(abs(log(alpha_new) - log(alpha_old))))
+    }
+    steps[i] <- rel_change
+    loglik <- as.numeric(.compute_loglik(sigma_new, internal_data))
     loglik_per_df <- loglik / total_nu
     history[i, ] <- list(
       iteration = i,
@@ -578,11 +671,19 @@ fit_covcomb <- function(S_list, nu,
     sigma_current <- sigma_new
     iterations_used <- i
 
-    if (rel_change < ctrl$tol) {
+    conv_i <- .linear_convergence_check(steps, ctrl$tol)
+    rate <- conv_i$rate
+    est_distance <- conv_i$est_distance
+    if (conv_i$converged) {
       converged <- TRUE
       break
     }
   }
+
+  # Boundary: a singular observed block means no interior maximiser was found
+  # (T3 section 5.3, T6). Not reported as convergence.
+  boundary <- .on_boundary(sigma_current, internal_data, ctrl$min_eigen)
+  if (boundary) converged <- FALSE
 
   # Format output
   Sigma_hat <- sigma_current
@@ -635,25 +736,26 @@ fit_covcomb <- function(S_list, nu,
       sprintf(
         paste0(
           "%d of %d variable pairs (%.1f%%) are never jointly observed: %s. ",
-          "Under the free-Sigma model the observed-data log-likelihood is ",
-          "exactly flat in these entries, so their fitted values are ",
-          "determined by init_sigma rather than by the data. Do not interpret ",
-          "them, and do not read conditional independence off the ",
-          "corresponding precision entries. Fit a factor model ",
-          "(n_factors = \"auto\") to identify them, or call ",
-          "identifiability_report() for the full list."
+          "Under the free-Sigma model the observed-data log-likelihood does not ",
+          "depend on these entries. %s ",
+          "A factor model (n_factors = \"auto\") may identify them; ",
+          "identifiability_report() lists them all."
         ),
-        unid$n, unid$total, 100 * unid$fraction, .format_pairs(unid$pairs)
+        unid$n, unid$total, 100 * unid$fraction, .format_pairs(unid$pairs),
+        switch(unobserved,
+          na = "They are returned as NA (unobserved = \"na\").",
+          maxdet = paste0("They are filled by the max-det completion (unobserved = \"maxdet\"), ",
+                          "which assumes conditional independence given the other variables."),
+          start = paste0("Their values are set by init_sigma, not by the data (unobserved = \"start\"); ",
+                         "do not interpret them.")
+        )
       ),
       call. = FALSE
     )
   }
 
-  # Check for identifiability issues
+  # Convergence and boundary warnings (audit P4)
   K <- length(S_list)
-  min_eig <- min(eigen(Sigma_hat, symmetric = TRUE, only.values = TRUE)$values)
-  cond_num <- kappa(Sigma_hat, exact = FALSE)
-
   if (K == 1) {
     warning("Only one sample provided. The model is not identifiable - ",
       "unobserved variables will have arbitrary values. ",
@@ -661,27 +763,29 @@ fit_covcomb <- function(S_list, nu,
       call. = FALSE
     )
   }
-
-  if (cond_num > 1e6) {
-    warning("Estimated covariance matrix is very ill-conditioned (condition number = ",
-      sprintf("%.2e", cond_num), "). ",
-      "This often indicates insufficient overlap between samples. ",
-      "Check that variable pairs are jointly observed in at least one sample.",
+  if (boundary) {
+    warning(
+      "Sigma_hat is on the boundary: an observed block is singular to within min_eigen. ",
+      "The likelihood has no interior maximum here (for example, relationship matrices ",
+      "centred within each study); estimates, the log-likelihood and AIC/BIC depend on ",
+      "the eigenvalue floor. Not reported as converged.",
       call. = FALSE
     )
-  } else if (cond_num > 1e4) {
-    message(
-      "Note: Estimated covariance has high condition number (",
-      sprintf("%.2e", cond_num), "). ",
-      "Results may be sensitive to missing data patterns."
-    )
-  }
-
-  if (min_eig < ctrl$min_eigen * 10) {
-    warning("Smallest eigenvalue (", sprintf("%.2e", min_eig), ") is very close to the ",
-      "minimum threshold. This may indicate rank deficiency or poor identifiability.",
-      call. = FALSE
-    )
+  } else if (!converged) {
+    warning(sprintf(paste0(
+      "EM did not converge in %d iterations (last relative step %.2e, estimated ",
+      "distance to the fixed point %.2e, rate %.4f). Increase control$max_iter."),
+      iterations_used, rel_change, est_distance, rate), call. = FALSE)
+  } else {
+    # Conditioning of the identified part only: never-observed entries are not data.
+    cond_num <- max(vapply(internal_data$samples, function(s) {
+      kappa(Sigma_hat[s$O_k, s$O_k, drop = FALSE], exact = FALSE) }, numeric(1)))
+    if (cond_num > 1e6) {
+      warning("An observed block of Sigma_hat is very ill-conditioned (condition number ",
+        sprintf("%.2e", cond_num), "): near-collinear variables or a nearly singular fit.",
+        call. = FALSE
+      )
+    }
   }
 
   result <- list(
@@ -698,12 +802,25 @@ fit_covcomb <- function(S_list, nu,
     convergence = list(
       converged = converged,
       iterations = iterations_used,
-      final_rel_change = rel_change
+      final_rel_change = rel_change,
+      rate = rate,
+      est_distance = est_distance,
+      boundary = boundary
     ),
     history = history,
     identifiability = identifiability,
     call = call
   )
+  result$nu <- nu
+  np <- .n_params_identified(
+    co_obs, k = NULL, scale_method = scale_method, K = length(internal_data$samples),
+    n_components = connectivity$num_components)
+  result$n_params <- as.numeric(np)
+  if (isTRUE(attr(np, "approximate"))) result$n_params_approximate <- TRUE
+  ll_final <- .compute_loglik(sigma_current, internal_data)
+  result$loglik_constant_omitted <- attr(ll_final, "omitted")
+  result$loglik_singular_input <- attr(ll_final, "singular")
+  .loglik_omitted_warning(result$loglik_singular_input)
 
   result <- .attach_se(
     result,
@@ -719,7 +836,61 @@ fit_covcomb <- function(S_list, nu,
     n_factors = NULL
   )
 
+  # Entries for never-jointly-observed pairs (decision 2026-11-29): NA by
+  # default, max-det completion on request, start values only if asked for.
+  result$unobserved <- unobserved
+  if (unid$n > 0L) {
+    nv <- unid$mask
+    if (unobserved == "maxdet") {
+      Sfull <- .maxdet_completion(result$Sigma_hat,
+                                  lapply(internal_data$samples, function(s) s$O_k))
+      dimnames(Sfull) <- dimnames(result$Sigma_hat)
+      result$Sigma_hat <- Sfull
+      result$S_hat <- S_hat_scale * Sfull
+      dimnames(result$S_hat) <- dimnames(Sfull)
+    } else if (unobserved == "na") {
+      result$Sigma_hat[nv] <- NA_real_
+      result$S_hat[nv] <- NA_real_
+    }
+    if (!is.null(result$Sigma_se)) result$Sigma_se[nv] <- NA_real_
+    if (!is.null(result$S_hat_se)) result$S_hat_se[nv] <- NA_real_
+  }
+
   structure(result, class = "covcomb")
+}
+
+# Maximum-determinant completion (Dempster 1972, covariance selection).
+# Keeps Sigma[i, j] for every pair inside some observed block O_k and chooses
+# the rest so that det is maximal; equivalently the precision is zero outside
+# the blocks. Iterative proportional fitting on the precision: for each block
+# C, K[C, C] <- K[C, C] + solve(Sigma[C, C]) - solve(solve(K)[C, C]). Each
+# update leaves K zero outside the blocks and matches block C exactly.
+.maxdet_completion <- function(Sigma, blocks, tol = 1e-10, max_sweeps = 5000L) {
+  p <- nrow(Sigma)
+  blocks <- lapply(blocks, function(b) sort(unique(as.integer(b))))
+  blocks <- blocks[lengths(blocks) > 0L]
+  inv_spec <- lapply(blocks, function(C) solve(Sigma[C, C, drop = FALSE]))
+  K <- diag(1 / diag(Sigma), p)
+  scale <- max(abs(diag(Sigma)))
+  for (sweep in seq_len(max_sweeps)) {
+    for (j in seq_along(blocks)) {
+      C <- blocks[[j]]
+      Scur <- solve(K)
+      K[C, C] <- K[C, C] + inv_spec[[j]] - solve(Scur[C, C, drop = FALSE])
+      K <- (K + t(K)) / 2
+    }
+    Scur <- solve(K)
+    err <- max(vapply(blocks, function(C) max(abs(Scur[C, C] - Sigma[C, C])), numeric(1L)))
+    if (err < tol * scale) break
+  }
+  if (err >= tol * scale) {
+    warning(sprintf("Max-det completion did not converge in %d sweeps (block error %.2e).",
+                    max_sweeps, err), call. = FALSE)
+  }
+  Scur <- (Scur + t(Scur)) / 2
+  # Specified entries are returned exactly.
+  for (C in blocks) Scur[C, C] <- Sigma[C, C]
+  Scur
 }
 
 #' Attach Standard Errors to a Fitted covcomb Result
@@ -743,20 +914,42 @@ fit_covcomb <- function(S_list, nu,
 #' @keywords internal
 .attach_se <- function(result, se_method, S_list, nu, scale_method,
                        alpha_normalization, init_sigma, control, ctrl,
-                       coverage_mat, n_factors = NULL) {
+                       coverage_mat, n_factors = NULL, ident = NULL) {
   if (se_method == "none") {
     return(result)
   }
 
   if (se_method == "plugin") {
     result$Sigma_se <- compute_se_plugin(result$Sigma_hat, coverage_mat)
-    # Warn about plugin SE limitations
-    message(
-      "Note: Plugin standard errors assume complete data and may underestimate ",
-      "uncertainty for entries with substantial missing data. ",
-      "They account for sampling variance but not EM imputation uncertainty. ",
-      "For accurate inference, use se_method = 'bootstrap'."
-    )
+    # Audit P7 (T9 section 3): with alpha fixed this is an upper bound on the
+    # asymptotic standard error (Cramer-Rao against the pooled unbiased estimator);
+    # with alpha estimated it ignores the scale uncertainty and can be too small.
+    if (identical(scale_method, "estimate")) {
+      message(
+        "Note: plug-in standard errors ignore the uncertainty in the estimated scales ",
+        "alpha_k and can be too small (coverage 0.92 in a two-study example). ",
+        "Use se_method = 'information' (free model) or 'bootstrap'."
+      )
+    } else {
+      message(
+        "Note: plug-in standard errors are an upper bound on the asymptotic standard ",
+        "errors (exact for completely observed data, conservative with missing data). ",
+        "For the free model, se_method = 'information' gives the exact values."
+      )
+    }
+  } else if (se_method == "information") {
+    if (!is.null(n_factors)) {
+      stop(
+        "se_method = 'information' is only available for the free-Sigma model ",
+        "(n_factors = \"free\"). Use se_method = 'plugin' or 'bootstrap' with a factor model.",
+        call. = FALSE
+      )
+    }
+    info_res <- compute_se_information(
+      Sigma_hat = result$Sigma_hat, alpha_hat = result$alpha_hat, S_list = S_list, nu = nu,
+      scale_method = scale_method, alpha_normalization = alpha_normalization)
+    result$Sigma_se <- info_res$Sigma_se
+    result$information <- info_res$information
   } else if (se_method == "bootstrap") {
     boot_res <- compute_se_bootstrap(
       S_list = S_list,
@@ -787,11 +980,22 @@ fit_covcomb <- function(S_list, nu,
       )
     }
 
-    message(
-      "Note: SEM standard errors are experimental. ",
-      "They provide fast asymptotic approximations but may be unreliable ",
-      "for small samples or weak overlap. Bootstrap is recommended for formal inference."
+    # Deprecated (audit P7, decision 2026-11-29): 'information' is exact, closed form
+    # and includes the scale parameters; SEM uses finite differences of the EM map.
+    warning(
+      "se_method = 'sem' is deprecated and will be removed in a future release; ",
+      "use se_method = 'information' (exact expected information).",
+      call. = FALSE
     )
+    # With never-observed pairs I_obs is singular in the log-Cholesky parameters and
+    # SEM's values are wrong on the observed entries too (T9 check C: 45x / 634x).
+    if (any(coverage_mat == 0)) {
+      stop(
+        "se_method = 'sem' is not available when some pairs are never observed together ",
+        "(its information matrix is singular). Use se_method = 'information'.",
+        call. = FALSE
+      )
+    }
 
     sem_ctrl <- if (!is.null(ctrl$sem)) ctrl$sem else list()
     sem_h <- if (!is.null(sem_ctrl$h)) sem_ctrl$h else 1e-6
@@ -817,7 +1021,15 @@ fit_covcomb <- function(S_list, nu,
     )
   }
 
+  # Entries the design does not identify have no standard error (audit P7, T9
+  # section 5, T8): never-observed pairs in the free model; for a k-factor model the
+  # entries with status "not identified" (.ident_status, audit P8), passed as `ident`.
   if (!is.null(result$Sigma_se)) {
+    if (is.null(ident)) {
+      ident <- coverage_mat > 0
+      diag(ident) <- TRUE
+    }
+    result$Sigma_se[!ident] <- NA_real_
     result$S_hat_se <- result$S_hat_scale * result$Sigma_se
   }
 
@@ -842,9 +1054,26 @@ fit_covcomb <- function(S_list, nu,
 #'     \item ridge_used: Final ridge value applied
 #'   }
 #' @keywords internal
-.safe_chol_inverse <- function(A, ridge = 1e-8, max_attempts = 5, return_chol = FALSE) {
+.safe_chol_inverse <- function(A, ridge = 1e-8, max_attempts = 5, return_chol = FALSE,
+                               rcond_min = 1e-12) {
+  # Audit P3 (T2 section 5): 1.7.1 always added an absolute ridge, which
+  # distorts inputs on a small scale (33% error for covariances of 1e-8).
+  # Now: exact Cholesky when A is numerically positive definite; otherwise a
+  # ridge relative to the scale of A (mean absolute diagonal), increased
+  # tenfold per attempt.
   p <- nrow(A)
-  ridge_current <- ridge
+  sc <- mean(abs(diag(A)))
+  if (!is.finite(sc) || sc <= 0) sc <- 1
+  R0 <- tryCatch(chol(A), error = function(e) NULL)
+  if (!is.null(R0)) {
+    dR <- diag(R0)
+    if (all(dR > 0) && (min(dR) / max(dR))^2 > rcond_min) {
+      inv <- chol2inv(R0)
+      if (return_chol) return(list(inverse = inv, chol = R0, ridge_used = 0))
+      return(inv)
+    }
+  }
+  ridge_current <- ridge * sc
 
   for (attempt in seq_len(max_attempts)) {
     chol_try <- tryCatch(
@@ -868,6 +1097,120 @@ fit_covcomb <- function(S_list, nu,
     "Failed Cholesky decomposition after %d attempts; final ridge value tried was %.2e",
     max_attempts, ridge_current
   ))
+}
+
+# Existence check (audit T6, P3). For each distinct observed set A, the pooled
+# scatter T_A = sum over studies j with O_j containing A of nu_j S_j[A, A].
+# T_A positive definite for every A is sufficient for a maximiser of the
+# free-model likelihood; T_A singular in a direction whose support is a
+# subset of A can make the likelihood unbounded (necessary condition fails
+# when the support is exactly A, or a subset that no other study covers).
+# Warn rather than stop: the sufficient condition failing does not prove
+# that no maximiser exists.
+.check_pooled_rank <- function(internal_data, rel_tol = 1e-10) {
+  sets <- unique(lapply(internal_data$samples, function(s) sort(unname(s$O_k))))
+  bad <- character()
+  for (A in sets) {
+    TA <- matrix(0, length(A), length(A))
+    for (s in internal_data$samples) {
+      Ok <- unname(s$O_k)
+      if (all(A %in% Ok)) {
+        pos <- match(A, Ok)
+        TA <- TA + s$W_k[pos, pos, drop = FALSE] / s$alpha_k
+      }
+    }
+    ev <- eigen((TA + t(TA)) / 2, symmetric = TRUE, only.values = TRUE)$values
+    if (min(ev) <= rel_tol * max(abs(ev))) {
+      bad <- c(bad, sprintf("{%s}", paste(internal_data$all_ids[A], collapse = ", ")))
+    }
+  }
+  if (length(bad)) {
+    ex <- paste(utils::head(bad, 3), collapse = "; ")
+    if (length(bad) > 3) ex <- paste0(ex, "; ...")
+    warning(sprintf(paste0(
+      "The pooled scatter (sum of nu_k * S_k over studies containing the set) is singular for ",
+      "%d observed variable set%s: %s. The free-model likelihood may then have no maximum, ",
+      "and the fit can approach a singular Sigma. Typical cause: relationship matrices ",
+      "centred within each study."),
+      length(bad), if (length(bad) > 1) "s" else "", ex), call. = FALSE)
+  }
+  invisible(bad)
+}
+
+# -- Input validation -------------------------------------------------------
+
+# Checks and normalises S_list and nu before any fitting. Returns the cleaned
+# inputs: matrices with columns ordered as rows and exact symmetry, nu reordered
+# to match S_list. Called by fit_covcomb() and fit_fa_em().
+.validate_inputs <- function(S_list, nu, sym_tol = 1e-8) {
+  if (!is.list(S_list) || length(S_list) == 0L) {
+    stop("S_list must be a non-empty list of covariance matrices.", call. = FALSE)
+  }
+  sn <- names(S_list)
+  if (is.null(sn) || any(is.na(sn) | sn == "")) {
+    stop("Every element of S_list must have a name.", call. = FALSE)
+  }
+  if (anyDuplicated(sn)) {
+    stop(sprintf("Study names in S_list must be unique; duplicated: %s.",
+                 paste(unique(sn[duplicated(sn)]), collapse = ", ")), call. = FALSE)
+  }
+  if (!is.numeric(nu) || is.null(names(nu))) {
+    stop("nu must be a named numeric vector, one entry per study.", call. = FALSE)
+  }
+  if (anyDuplicated(names(nu))) {
+    stop(sprintf("Names of nu must be unique; duplicated: %s.",
+                 paste(unique(names(nu)[duplicated(names(nu))]), collapse = ", ")), call. = FALSE)
+  }
+  miss <- setdiff(sn, names(nu))
+  if (length(miss)) {
+    stop(sprintf("Degrees of freedom vector must include entries for all samples in S_list (missing: %s).",
+                 paste(miss, collapse = ", ")), call. = FALSE)
+  }
+  nu <- nu[sn]
+  bad_nu <- sn[!is.finite(nu) | nu <= 0]
+  if (length(bad_nu)) {
+    stop(sprintf("Degrees of freedom for sample '%s' must be positive and finite.", bad_nu[1]), call. = FALSE)
+  }
+
+  for (id in sn) {
+    S <- S_list[[id]]
+    if (is.data.frame(S)) S <- as.matrix(S)
+    if (!is.matrix(S) || !is.numeric(S)) {
+      stop(sprintf("Study '%s': must be a numeric matrix.", id), call. = FALSE)
+    }
+    if (nrow(S) != ncol(S)) {
+      stop(sprintf("Study '%s': matrix is %d x %d, must be square.", id, nrow(S), ncol(S)), call. = FALSE)
+    }
+    rn <- rownames(S); cn <- colnames(S)
+    if (is.null(rn) && !is.null(cn)) rn <- cn
+    if (is.null(cn) && !is.null(rn)) cn <- rn
+    if (is.null(rn) || any(is.na(rn) | rn == "")) {
+      stop(sprintf("Study '%s': rows and columns must carry variable names (dimnames); variables are matched across studies by name.", id),
+           call. = FALSE)
+    }
+    if (anyDuplicated(rn) || anyDuplicated(cn)) {
+      d <- unique(c(rn[duplicated(rn)], cn[duplicated(cn)]))
+      stop(sprintf("Study '%s': duplicated variable names: %s.", id, paste(d, collapse = ", ")), call. = FALSE)
+    }
+    if (!setequal(rn, cn)) {
+      stop(sprintf("Study '%s': row names and column names are different sets of variables.", id), call. = FALSE)
+    }
+    dimnames(S) <- list(rn, cn)
+    S <- S[rn, rn, drop = FALSE]
+    if (any(!is.finite(S))) {
+      stop(sprintf("Study '%s': all entries must be finite (no NA, NaN or Inf).", id), call. = FALSE)
+    }
+    if (any(diag(S) <= 0)) {
+      stop(sprintf("Study '%s': every variance (diagonal entry) must be positive; failing: %s.",
+                   id, paste(rn[diag(S) <= 0], collapse = ", ")), call. = FALSE)
+    }
+    asym <- max(abs(S - t(S)))
+    if (asym > sym_tol * max(abs(S))) {
+      stop(sprintf("Study '%s': matrix is not symmetric (largest |S - t(S)| = %.3g).", id, asym), call. = FALSE)
+    }
+    S_list[[id]] <- (S + t(S)) / 2
+  }
+  list(S_list = S_list, nu = nu)
 }
 
 # -- Data Processing Functions --------------------------------
@@ -910,8 +1253,28 @@ fit_covcomb <- function(S_list, nu,
 .initialize_sigma <- function(internal_data, method) {
   p <- internal_data$p
 
+  if (is.data.frame(method)) method <- as.matrix(method)
+  if (is.matrix(method) && anyNA(method)) {
+    # e.g. Sigma_hat of an earlier free fit with unobserved = "na"
+    method[is.na(method)] <- 0
+  }
   if (is.matrix(method)) {
-    stopifnot(nrow(method) == p, ncol(method) == p)
+    if (nrow(method) != p || ncol(method) != p) {
+      stop(sprintf("init_sigma must be %d x %d (one row and column per variable).", p, p), call. = FALSE)
+    }
+    rn <- rownames(method); cn <- colnames(method)
+    if (!is.null(rn) || !is.null(cn)) {
+      # Named start: match by name. An unnamed start is taken in the order of
+      # the sorted variable names (the order of Sigma_hat).
+      if (is.null(rn)) rn <- cn
+      if (is.null(cn)) cn <- rn
+      ids <- internal_data$all_ids
+      if (!setequal(rn, ids) || !setequal(cn, ids) || anyDuplicated(rn) || anyDuplicated(cn)) {
+        stop("init_sigma has dimnames that do not match the variable names in S_list.", call. = FALSE)
+      }
+      dimnames(method) <- list(rn, cn)
+      method <- method[ids, ids, drop = FALSE]
+    }
     return(method)
   }
 
@@ -997,31 +1360,10 @@ fit_covcomb <- function(S_list, nu,
   B_k <- Sigma_MO %*% Sigma_OO_inv
   Delta_k <- Sigma_MM - B_k %*% t(Sigma_MO)
 
-  # Conditional Wishart distribution has degrees of freedom (nu_k - p_O)
-  # where p_O = |O_k| is the number of observed variables
-  # Reference: Anderson (2003), Theorem 7.3.4
-  p_O <- length(O_k)
-
-  # Hard requirement: the observed block W_OO ~ Wishart(nu_k, alpha_k*Sigma_OO)
-  # needs nu_k >= p_O to be non-degenerate.
-  if (nu_k < p_O) {
-    stop(sprintf(
-      "Sample degrees of freedom nu_k = %g must be >= |O_k| = %d for conditional Wishart distribution to be defined. Sample has insufficient degrees of freedom.",
-      nu_k, p_O
-    ), call. = FALSE)
-  }
-
-  # Softer check: the conditional Wishart for the missing block has
-  # (nu_k - p_O) degrees of freedom in dimension p_M = mk. A non-degenerate
-  # conditional distribution requires nu_k - p_O > p_M - 1, i.e. nu_k > p - 1.
-  # When this is violated the missing block is imputed from a rank-deficient
-  # distribution; results may be unreliable.
-  if (mk > 0L && (nu_k - p_O) < mk) {
-    warning(sprintf(
-      "Conditional Wishart for missing block has %g degrees of freedom in dimension %d (nu_k=%g, p_O=%d). The conditional distribution is rank-deficient; imputed missing entries may be unreliable.",
-      nu_k - p_O, mk, nu_k, p_O
-    ), call. = FALSE)
-  }
+  # Audit P3 (T6): 1.7.1 stopped if nu_k < |O_k| and warned of a
+  # "rank-deficient" conditional distribution if nu_k < p. The expectation
+  # below needs neither; what matters is the pooled rank checked in
+  # .check_pooled_rank().
 
   E_W_OO <- W_k
   E_W_MO <- B_k %*% W_k
@@ -1041,122 +1383,160 @@ fit_covcomb <- function(S_list, nu,
 .m_step <- function(w_tilde_list, internal_data, sigma_old, ridge = 1e-8) {
   sample_ids <- names(internal_data$samples)
   nu_total <- sum(sapply(internal_data$samples, `[[`, "nu"))
-  p <- internal_data$p
 
-  alpha_vec <- vapply(sample_ids, function(id) internal_data$samples[[id]]$alpha_k, numeric(1))
-
-  if (internal_data$scale_method == "estimate") {
-    tol_alpha <- 1e-6
-    tol_sigma <- 1e-6
-    max_inner <- 25L
-    sigma_prev <- sigma_old
-
-    for (inner in seq_len(max_inner)) {
-      w_sum_inner <- Reduce(`+`, lapply(sample_ids, function(id) {
-        w_tilde_list[[id]] / alpha_vec[[id]]
-      }))
-      sigma_candidate <- w_sum_inner / nu_total
-
-      # Symmetrize to correct numerical errors from floating-point arithmetic
-      # (w_tilde matrices are already symmetric from E-step, but accumulation may introduce asymmetry)
-      sigma_candidate <- .symmetrize(sigma_candidate)
-      # Use safe inversion with progressive ridge regularization
-      sigma_inv <- .safe_chol_inverse(sigma_candidate, ridge = ridge)
-
-      # Alpha MLE formula (with gamma=1 fixed)
-      # Formula: alpha_k = tr(Sigma^{-1} W) / (nu_k * p)
-      # Reference: Complete-data log-likelihood derivative
-      alpha_update <- vapply(sample_ids, function(id) {
-        w_tilde <- w_tilde_list[[id]]
-        nu_k <- internal_data$samples[[id]]$nu
-        val <- sum(diag(sigma_inv %*% w_tilde)) / (nu_k * p)
-        max(val, 1e-8)
-      }, numeric(1))
-
-      # Apply normalization constraint
-      if (internal_data$alpha_normalization == "geometric") {
-        # Geometric mean normalization: (∏ α_k)^(1/K) = 1
-        # Implementation: α_k^norm = α_k / exp(mean(log(α_k)))
-        K <- length(alpha_update)
-        geom_mean <- exp(mean(log(alpha_update)))
-        if (is.na(geom_mean) || geom_mean <= 0) {
-          alpha_update[] <- 1
-        } else {
-          alpha_update <- alpha_update / geom_mean
-        }
-      } else if (internal_data$alpha_normalization == "arithmetic") {
-        # Arithmetic mean normalization: (1/K) ∑ α_k = 1
-        alpha_mean <- mean(alpha_update)
-        if (is.na(alpha_mean) || alpha_mean <= 0) {
-          alpha_update[] <- 1
-        } else {
-          alpha_update <- alpha_update / alpha_mean
-        }
-      }
-
-      change_alpha <- max(abs(alpha_update - alpha_vec) / pmax(abs(alpha_vec), 1e-8))
-      change_sigma <- norm(sigma_candidate - sigma_prev, "F") /
-        pmax(norm(sigma_prev, "F"), .Machine$double.eps)
-
-      alpha_vec <- alpha_update
-      sigma_prev <- sigma_candidate
-
-      if (change_alpha < tol_alpha && change_sigma < tol_sigma) {
-        break
-      }
-    }
-
-    for (id in sample_ids) {
-      internal_data$samples[[id]]$alpha_k <- alpha_vec[[id]]
-    }
-  }
-
+  # Sigma given the current alpha: maximises the expected complete-data log-likelihood.
   w_sum <- Reduce(`+`, lapply(sample_ids, function(id) {
     w_tilde_list[[id]] / internal_data$samples[[id]]$alpha_k
   }))
+  sigma_new <- .symmetrize(w_sum / nu_total)
 
-  sigma_new <- w_sum / nu_total
+  # alpha given Sigma (ECME step, audit P5 / T7 section 8)
+  if (internal_data$scale_method == "estimate") {
+    scaled <- .update_alpha(sigma_new, internal_data, ridge)
+    internal_data <- scaled$internal_data
+    sigma_new <- sigma_new * scaled$g
+  }
 
   list(sigma_new = sigma_new, internal_data = internal_data)
 }
 
+# alpha given Sigma, maximising the observed-data likelihood (ECME step; audit P5,
+# T7 section 8): alpha_k = tr(Sigma_OO^{-1} W_k) / (nu_k |O_k|), with W_k = nu_k S_k.
+# The normalised alpha_k is alpha_k / g; the caller multiplies Sigma by g, so every
+# alpha_k Sigma_OO, and hence the likelihood, is unchanged by the normalisation.
+# Used by both the free and the factor fit (the factor model is closed under scaling).
+.update_alpha <- function(sigma, internal_data, ridge = 1e-8) {
+  alpha <- vapply(internal_data$samples, function(s) {
+    O_k <- s$O_k
+    inv <- .safe_chol_inverse(sigma[O_k, O_k, drop = FALSE], ridge = ridge)
+    sum(inv * s$W_k) / (s$nu * length(O_k))
+  }, numeric(1))
+  alpha <- pmax(alpha, .Machine$double.xmin)
+  g <- if (internal_data$alpha_normalization == "geometric") exp(mean(log(alpha))) else mean(alpha)
+  for (id in names(alpha)) internal_data$samples[[id]]$alpha_k <- alpha[[id]] / g
+  list(internal_data = internal_data, g = g)
+}
+
+# Observed-data log-likelihood: sum over studies of the Wishart log-density of
+# W_k = nu_k S_k (Anderson 2003, Theorem 7.2.2). The density exists only when
+# nu_k > p_k - 1 and W_k is positive definite. For any other study (nu_k < p_k, or a
+# singular S_k, e.g. a duplicated individual) only the parameter-dependent part
+#   -(nu_k / 2) log|alpha_k Sigma_OO| - tr((alpha_k Sigma_OO)^{-1} W_k) / 2
+# is used; the omitted terms do not involve the parameters, so differences between
+# models fitted to the same data, and AIC/BIC comparisons, are unchanged (audit P6,
+# T5 section 5, T6 E). The studies concerned are returned as attribute "omitted".
 .compute_loglik <- function(sigma, internal_data) {
-  loglik <- sum(sapply(internal_data$samples, function(s) {
-    W_k <- s$W_k # Wishart matrix for observed block
+  samples <- internal_data$samples
+  ids <- names(samples)
+  if (is.null(ids)) ids <- as.character(seq_along(samples))
+  omitted <- character(0)
+  singular <- character(0)
+  terms <- numeric(length(samples))
+  for (j in seq_along(samples)) {
+    s <- samples[[j]]
+    W_k <- s$W_k
     O_k <- s$O_k
     nu_k <- s$nu
     pk <- length(O_k)
     alpha_k <- s$alpha_k
 
-    Sigma_OO <- sigma[O_k, O_k, drop = FALSE]
-    Sigma_OO_sym <- .symmetrize(Sigma_OO)
-    # Use safe inversion with progressive ridge regularization
-    # Get both inverse and Cholesky factor to avoid redundant decomposition
+    Sigma_OO_sym <- .symmetrize(sigma[O_k, O_k, drop = FALSE])
     chol_result <- .safe_chol_inverse(Sigma_OO_sym, ridge = 1e-10, return_chol = TRUE)
-    Sigma_OO_inv <- chol_result$inverse
-    chol_Sigma <- chol_result$chol
-    log_det_Sigma <- 2 * sum(log(diag(chol_Sigma)))
+    log_det_Sigma <- 2 * sum(log(diag(chol_result$chol)))
+    tr_term <- sum(chol_result$inverse * W_k)
+    kernel <- -0.5 * nu_k * (pk * log(alpha_k) + log_det_Sigma) - 0.5 * (tr_term / alpha_k)
 
-    log_det_W <- determinant(W_k, logarithm = TRUE)$modulus
-    tr_term <- sum(diag(Sigma_OO_inv %*% W_k))
-
-    # Wishart log-likelihood with constant terms
-    # Reference: Anderson (2003), Theorem 7.2.2
-    # log p(W | Sigma, nu) = const + (nu - p - 1)/2 * log|W| - nu/2 * log|Sigma| - 1/2 * tr(Sigma^{-1} W)
-    # where const = -nu*p/2 * log(2) - p(p-1)/4 * log(pi) - sum_{j=1}^p log Gamma((nu + 1 - j)/2)
-
-    # Compute constant terms
-    log_const <- -nu_k * pk / 2 * log(2) - pk * (pk - 1) / 4 * log(pi)
-    for (j in 1:pk) {
-      log_const <- log_const - lgamma((nu_k + 1 - j) / 2)
+    if (.wishart_density_exists(W_k, nu_k)) {
+      log_det_W <- 2 * sum(log(diag(chol(.symmetrize(W_k)))))
+      log_const <- -nu_k * pk / 2 * log(2) - pk * (pk - 1) / 4 * log(pi) -
+        sum(lgamma((nu_k + 1 - seq_len(pk)) / 2))
+      terms[j] <- log_const + 0.5 * (nu_k - pk - 1) * log_det_W + kernel
+    } else {
+      # Parameter-free terms omitted (audit P6, T5 section 5): the kernel alone.
+      terms[j] <- kernel
+      omitted <- c(omitted, ids[j])
+      if (nu_k > pk - 1) singular <- c(singular, ids[j])
     }
+  }
+  structure(sum(terms), omitted = omitted, singular = singular)
+}
 
-    log_const +
-      0.5 * (nu_k - pk - 1) * as.numeric(log_det_W) -
-      0.5 * nu_k * (pk * log(alpha_k) + log_det_Sigma) -
-      0.5 * (tr_term / alpha_k)
-  }))
-  as.numeric(loglik)
+# TRUE when W ~ Wishart(nu, .) has a density at W: nu > p - 1 and W numerically
+# positive definite (same pivot criterion as .safe_chol_inverse).
+.wishart_density_exists <- function(W, nu) {
+  pk <- nrow(W)
+  if (!(nu > pk - 1)) return(FALSE)
+  R <- tryCatch(suppressWarnings(chol(.symmetrize(W), pivot = TRUE)), error = function(e) NULL)
+  if (is.null(R) || attr(R, "rank") < pk) return(FALSE)
+  d <- abs(diag(R))
+  (min(d) / max(d))^2 > 1e-12
+}
+
+# Warns only for a singular S_k although nu_k > |O_k| - 1 (a data problem such as a
+# duplicated individual). Studies with nu_k <= |O_k| - 1 have no density either, but
+# that is ordinary (small studies); they are recorded in fit$loglik_constant_omitted.
+.loglik_omitted_warning <- function(singular) {
+  if (length(singular) == 0L) return(invisible(NULL))
+  warning(sprintf(paste0(
+    "Singular S_k for %d stud%s (%s) although nu_k > |O_k| - 1 (for example a duplicated ",
+    "individual or variable). The parameter-free terms of %s are left out of the log-likelihood ",
+    "(see fit$loglik_constant_omitted). Differences between models fitted to the same data, and ",
+    "AIC/BIC comparisons, are unaffected; the absolute value is not a density."),
+    length(singular), if (length(singular) == 1L) "y" else "ies", paste(singular, collapse = ", "),
+    if (length(singular) == 1L) "that study" else "those studies"), call. = FALSE)
+}
+
+# Identified dimension of a fitted model (audit P6, T10 section 4): the free model
+# determines exactly the co-observed entries; a k-factor model determines p unique
+# variances plus the generic rank of the Jacobian of the co-observed off-diagonal
+# entries of Lambda Lambda' in Lambda (evaluated at a fixed generic Lambda). Scale
+# factors add K - c, c = number of connected components of the study graph (T7).
+# For large problems the rank is not computed; the usual count, capped at the number
+# of co-observed entries, is returned with attribute "approximate" = TRUE.
+.n_params_identified <- function(co_obs, k = NULL, scale_method = "none", K = 1L, n_components = 1L) {
+  p <- nrow(co_obs)
+  up <- upper.tri(co_obs)
+  n_co <- p + sum(co_obs & up)
+  approx <- FALSE
+  if (is.null(k) || is.na(k)) {
+    d <- n_co
+  } else {
+    E <- which(co_obs & up, arr.ind = TRUE)
+    if (nrow(E) == 0L) {
+      d <- p
+    } else if (as.numeric(nrow(E)) * p * k <= 2e7) {
+      L <- matrix(sin(1.37 * seq_len(p * k) + 0.71) + 0.1 * cos(0.53 * seq_len(p * k)), p)
+      J <- matrix(0, nrow(E), p * k)
+      for (f in seq_len(k)) {
+        J[cbind(seq_len(nrow(E)), E[, 1] + (f - 1) * p)] <- L[E[, 2], f]
+        J[cbind(seq_len(nrow(E)), E[, 2] + (f - 1) * p)] <- L[E[, 1], f]
+      }
+      sv <- svd(J, 0, 0)$d
+      d <- p + sum(sv > 1e-8 * sv[1])
+    } else {
+      d <- min(p * k - k * (k - 1) / 2 + p, n_co)
+      approx <- TRUE
+    }
+  }
+  if (identical(scale_method, "estimate")) d <- d + max(K - n_components, 0L)
+  structure(d, approximate = approx)
+}
+
+# Parameter count used by compute_aic / compute_bic / compare_models: the stored
+# identified dimension when present (fits from this version), else the formula.
+.n_params <- function(fit) {
+  if (!is.null(fit$n_params)) return(as.numeric(fit$n_params))
+  p_var <- nrow(fit$Sigma_hat)
+  if (!is.null(fit$model) && fit$model == "factor") {
+    k_fa <- fit$n_factors
+    k <- p_var * k_fa - k_fa * (k_fa - 1L) / 2L + p_var
+  } else {
+    k <- p_var * (p_var + 1L) / 2L
+  }
+  if (!is.null(fit$scale_method) && fit$scale_method == "estimate") {
+    k <- k + max(length(fit$alpha_hat) - 1L, 0L)
+  }
+  k
 }
 
 .compute_coverage <- function(internal_data) {
@@ -1295,12 +1675,47 @@ fit_covcomb <- function(S_list, nu,
   A_sym <- .symmetrize(A)
   dn <- dimnames(A_sym) # Save dimnames before eigen decomposition
   eig <- eigen(A_sym, symmetric = TRUE)
-  eig$values <- pmax(eig$values, min_eigen)
+  # Audit P4: the floor is relative to the scale of A (mean absolute
+  # diagonal); an absolute 1e-10 distorted covariances of size 1e-12.
+  sc <- mean(abs(diag(A_sym)))
+  if (!is.finite(sc) || sc <= 0) sc <- 1
+  floor_val <- min_eigen * sc
+  if (min(eig$values) >= floor_val) return(A_sym)
+  eig$values <- pmax(eig$values, floor_val)
   # Fix: Use diag(x, nrow=length(x)) to handle 1x1 matrices correctly
   # R's diag(scalar) interprets scalar as dimension, not diagonal value
   A_pd <- eig$vectors %*% diag(eig$values, nrow = length(eig$values)) %*% t(eig$vectors)
   if (!is.null(dn)) dimnames(A_pd) <- dn # Restore dimnames
   A_pd
+}
+
+# Stopping rule for linearly convergent EM (audit P4). steps[i] is the relative
+# step at iteration i. The rate is estimated from the last three steps
+# (largest ratio, capped at 0.9999); the remaining distance is about
+# step * rate / (1 - rate). Stop when both the step and the estimated distance
+# are below tol, or when the step is at rounding level.
+.linear_convergence_check <- function(steps, tol) {
+  n <- length(steps)
+  s <- steps[n]
+  if (!is.finite(s)) return(list(converged = FALSE, rate = NA_real_, est_distance = NA_real_))
+  if (s <= 1e-14) return(list(converged = TRUE, rate = NA_real_, est_distance = s))
+  if (n < 3L) return(list(converged = FALSE, rate = NA_real_, est_distance = NA_real_))
+  r <- max(steps[n] / steps[n - 1L], steps[n - 1L] / steps[n - 2L])
+  if (!is.finite(r)) r <- 0.9999
+  r <- min(max(r, 0), 0.9999)
+  est <- s * r / (1 - r)
+  list(converged = s < tol && est < tol, rate = r, est_distance = est)
+}
+
+# TRUE if some observed block of sigma is singular to within min_eigen
+# (relative to the block's mean diagonal).
+.on_boundary <- function(sigma, internal_data, min_eigen) {
+  for (s in internal_data$samples) {
+    B <- sigma[s$O_k, s$O_k, drop = FALSE]
+    ev <- eigen((B + t(B)) / 2, symmetric = TRUE, only.values = TRUE)$values
+    if (min(ev) <= 10 * min_eigen * mean(abs(diag(B)))) return(TRUE)
+  }
+  FALSE
 }
 
 # -- Model Comparison and Information Criteria --------------------------------
@@ -1311,7 +1726,12 @@ fit_covcomb <- function(S_list, nu,
 #' @return Numeric value of AIC
 #' @details
 #' AIC is computed as -2 * log_likelihood + 2 * k, where k is the number of
-#' free parameters (unique elements in the covariance matrix).
+#' identified parameters (\code{fit$n_params}): for the free model the entries of
+#' co-observed pairs; for a factor model the dimension of what the observed blocks
+#' determine (equal to \eqn{pk - k(k-1)/2 + p} when every pair is observed and k is
+#' small); plus \eqn{K - c} scale factors with \code{scale_method = "estimate"} (c =
+#' connected components of the study graph). Criteria are comparable only between
+#' fits to the same data with the same \code{nu}.
 #'
 #' @examples
 #' \dontrun{
@@ -1324,20 +1744,8 @@ compute_aic <- function(fit) {
   if (!inherits(fit, "covcomb")) {
     stop("fit must be an object of class 'covcomb'", call. = FALSE)
   }
-  # Free parameters: for factor model, p*k - k*(k-1)/2 + p;
-  # for free model, p*(p+1)/2; plus K-1 alpha parameters when
-  # scale_method = "estimate" (one degree of freedom removed by normalization)
-  p_var <- nrow(fit$Sigma_hat)
-  if (!is.null(fit$model) && fit$model == "factor") {
-    k_fa <- fit$n_factors
-    k <- p_var * k_fa - k_fa * (k_fa - 1L) / 2L + p_var
-  } else {
-    k <- p_var * (p_var + 1L) / 2L
-  }
-  if (!is.null(fit$scale_method) && fit$scale_method == "estimate") {
-    K <- length(fit$alpha_hat)
-    k <- k + max(K - 1L, 0L)
-  }
+  # Number of identified parameters (audit P6): see .n_params_identified().
+  k <- .n_params(fit)
   ll <- tail(fit$history$log_likelihood, 1)
   aic <- -2 * ll + 2 * k
   return(aic)
@@ -1350,7 +1758,9 @@ compute_aic <- function(fit) {
 #' @return Numeric value of BIC
 #' @details
 #' BIC is computed as -2 * log_likelihood + log(n) * k, where k is the number
-#' of free parameters and n is the total sample size (sum of degrees of freedom).
+#' of identified parameters (see \code{compute_aic}) and n is the total sample size
+#' (sum of degrees of freedom). Criteria are comparable only between fits to the same
+#' data with the same \code{nu}; they cannot be used to choose \code{nu}.
 #'
 #' @examples
 #' \dontrun{
@@ -1366,20 +1776,8 @@ compute_bic <- function(fit, nu) {
   if (!is.numeric(nu) || is.null(names(nu))) {
     stop("nu must be a named numeric vector", call. = FALSE)
   }
-  # Free parameters: for factor model, p*k - k*(k-1)/2 + p;
-  # for free model, p*(p+1)/2; plus K-1 alpha parameters when
-  # scale_method = "estimate" (one degree of freedom removed by normalization)
-  p_var <- nrow(fit$Sigma_hat)
-  if (!is.null(fit$model) && fit$model == "factor") {
-    k_fa <- fit$n_factors
-    k <- p_var * k_fa - k_fa * (k_fa - 1L) / 2L + p_var
-  } else {
-    k <- p_var * (p_var + 1L) / 2L
-  }
-  if (!is.null(fit$scale_method) && fit$scale_method == "estimate") {
-    K <- length(fit$alpha_hat)
-    k <- k + max(K - 1L, 0L)
-  }
+  # Number of identified parameters (audit P6): see .n_params_identified().
+  k <- .n_params(fit)
   total_nu <- sum(nu)
   ll <- tail(fit$history$log_likelihood, 1)
   bic <- -2 * ll + log(total_nu) * k
@@ -1389,105 +1787,98 @@ compute_bic <- function(fit, nu) {
 #' Compare two fitted covcomb models
 #'
 #' @param fit1 First fitted object of class "covcomb"
-#' @param fit2 Second fitted object of class "covcomb"
+#' @param fit2 Second fitted object of class "covcomb", fitted to the same data and \code{nu}
+#' @param criterion \code{"BIC"} (default) or \code{"AIC"}; decides \code{favored_model}
 #' @return A list with components:
 #'   \item{log_likelihood_diff}{Log-likelihood difference (fit1 - fit2)}
-#'   \item{favored_model}{Which model is favored ("Model 1" or "Model 2")}
-#'   \item{strength}{Strength of evidence ("Very strong", "Strong", "Moderate", "Weak")}
+#'   \item{criterion, ic1, ic2}{The criterion and its values (lower is better)}
+#'   \item{favored_model}{The model with the lower criterion ("Model 1" or "Model 2")}
+#'   \item{strength}{From the criterion difference: > 10 "Very strong", 6 to 10
+#'     "Strong", 2 to 6 "Moderate", otherwise "Weak" (Kass and Raftery, 1995, for BIC)}
 #'   \item{chi_square_stat}{LRT statistic 2*(ll_larger - ll_smaller); always non-negative}
-#'   \item{df}{Degrees of freedom: difference in number of free parameters between
-#'     the two models (NA if models have the same dimension or if scale_method is
-#'     not stored in both fits)}
-#'   \item{p_value}{p-value from chi-square test (NA if df is NA or models are
-#'     not nested)}
+#'   \item{df}{Difference in identified parameters (\code{fit$n_params}); NA if equal}
+#'   \item{p_value}{Chi-square p-value, only for nested pairs where the chi-square
+#'     reference holds (see Details); NA otherwise}
 #' @details
-#' This function compares two models via the log-likelihood ratio test (LRT).
-#' The LRT statistic \eqn{2(\ell_{\text{larger}} - \ell_{\text{smaller}})} is
-#' always non-negative and follows an asymptotic chi-square distribution with
-#' degrees of freedom equal to the difference in number of free parameters,
-#' provided the models are nested.
+#' The raw log-likelihood always favours the larger of two nested models, so the
+#' favoured model is chosen by the information criterion.
 #'
-#' \strong{Degrees of freedom:} Free parameters are \eqn{p(p+1)/2} for
-#' \eqn{\boldsymbol{\Sigma}} plus \eqn{K-1} for alpha when
-#' \code{scale_method = "estimate"}.
-#'
-#' Interpretation guidelines (based on log-likelihood differences):
-#' \itemize{
-#'   \item |diff| > 10: Very strong evidence
-#'   \item 5 < |diff| <= 10: Strong evidence
-#'   \item 2 < |diff| <= 5: Moderate evidence
-#'   \item |diff| <= 2: Weak evidence
-#' }
+#' A p-value is given for (a) a factor model against the free model with the same
+#' scale method and (b) the same covariance model with \code{scale_method = "none"}
+#' against \code{"estimate"}. Degrees of freedom are the difference in identified
+#' dimension, which is smaller than the difference in counted parameters when some
+#' pairs are never observed. Between factor models with different k the
+#' likelihood-ratio statistic is not chi-square when the smaller model is true (the
+#' extra loadings are not identified under it), so no p-value is given.
 #'
 #' @examples
 #' \dontrun{
-#' fit1 <- fit_covcomb(S_list, nu_vec, scale_method = "none")
-#' fit2 <- fit_covcomb(S_list, nu_vec, scale_method = "estimate")
-#' comparison <- compare_models(fit1, fit2)
-#' # chi_square_stat is always >= 0; use p_value for hypothesis testing
-#' print(comparison)
+#' fit1 <- fit_covcomb(S_list, nu_vec, n_factors = 1)
+#' fit2 <- fit_covcomb(S_list, nu_vec, n_factors = "free")
+#' compare_models(fit1, fit2)
 #' }
 #' @importFrom utils tail
 #' @importFrom stats pchisq
 #' @export
-compare_models <- function(fit1, fit2) {
+compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
   if (!inherits(fit1, "covcomb") || !inherits(fit2, "covcomb")) {
     stop("Both fit1 and fit2 must be objects of class 'covcomb'", call. = FALSE)
   }
+  criterion <- match.arg(criterion)
 
   ll1 <- tail(fit1$history$log_likelihood, 1)
   ll2 <- tail(fit2$history$log_likelihood, 1)
   diff <- ll1 - ll2
 
-  strength <- if (abs(diff) > 10) {
-    "Very strong"
-  } else if (abs(diff) > 5) {
-    "Strong"
-  } else if (abs(diff) > 2) {
-    "Moderate"
-  } else {
-    "Weak"
+  ic_of <- function(fit) {
+    if (criterion == "AIC") return(compute_aic(fit))
+    if (is.null(fit$nu)) stop("BIC needs fit$nu (fits from CovCombR >= 1.7.2); use criterion = \"AIC\".", call. = FALSE)
+    compute_bic(fit, fit$nu)
   }
+  ic1 <- ic_of(fit1)
+  ic2 <- ic_of(fit2)
+  d_ic <- abs(ic1 - ic2)
+  strength <- if (d_ic > 10) "Very strong" else if (d_ic > 6) "Strong" else if (d_ic > 2) "Moderate" else "Weak"
 
-  # LRT statistic: 2 * (ll_larger - ll_smaller), always >= 0
   chi_square_stat <- 2 * abs(diff)
-
-  # Compute degrees of freedom as difference in free parameter counts
-  .n_free <- function(fit) {
-    p_var <- nrow(fit$Sigma_hat)
-    if (!is.null(fit$model) && fit$model == "factor") {
-      k_fa <- fit$n_factors
-      k <- p_var * k_fa - k_fa * (k_fa - 1L) / 2L + p_var
-    } else {
-      k <- p_var * (p_var + 1L) / 2L
-    }
-    if (!is.null(fit$scale_method) && fit$scale_method == "estimate") {
-      k <- k + max(length(fit$alpha_hat) - 1L, 0L)
-    }
-    k
-  }
-  k1 <- .n_free(fit1)
-  k2 <- .n_free(fit2)
+  k1 <- .n_params(fit1)
+  k2 <- .n_params(fit2)
   df <- abs(k1 - k2)
-  if (df == 0L) df <- NA_integer_
+  if (df == 0) df <- NA_integer_
 
-  p_value <- if (!is.na(df)) stats::pchisq(chi_square_stat, df = df, lower.tail = FALSE) else NA_real_
+  is_factor <- function(f) !is.null(f$model) && identical(f$model, "factor")
+  sm <- function(f) if (is.null(f$scale_method)) "none" else f$scale_method
+  same_cov_model <- (is_factor(fit1) == is_factor(fit2)) &&
+    (!is_factor(fit1) || identical(fit1$n_factors, fit2$n_factors))
+  nested <- (xor(is_factor(fit1), is_factor(fit2)) && identical(sm(fit1), sm(fit2))) ||
+    (same_cov_model && !identical(sm(fit1), sm(fit2)))
+  p_value <- if (nested && !is.na(df)) stats::pchisq(chi_square_stat, df = df, lower.tail = FALSE) else NA_real_
+  note <- if (nested) {
+    "Nested pair: chi-square p-value with df = difference in identified parameters."
+  } else if (is_factor(fit1) && is_factor(fit2)) {
+    "Two factor models: no chi-square p-value (not valid when the smaller model is true). Use the criterion."
+  } else {
+    "Not a nested pair handled here: no p-value. Use the criterion."
+  }
 
   list(
     log_likelihood_diff = diff,
-    favored_model = ifelse(diff > 0, "Model 1", "Model 2"),
+    criterion = criterion,
+    ic1 = ic1,
+    ic2 = ic2,
+    favored_model = if (ic1 <= ic2) "Model 1" else "Model 2",
     strength = strength,
     chi_square_stat = chi_square_stat,
     df = df,
     p_value = p_value,
-    note = "Chi-square statistic is valid for nested models. For non-nested models, use AIC/BIC comparison."
+    note = note
   )
 }
 
 # -- Auto factor-selection helper (n_factors = "auto") --------------------------------
 
 .fit_fa_auto <- function(S_list, nu, scale_method, alpha_normalization,
-                         init_sigma, control) {
+                         init_sigma, control, unobserved = "na") {
   p <- length(sort(unique(unlist(lapply(S_list, rownames)))))
 
   # Maximum identifiable k: floor((2p+1 - sqrt(8p+1)) / 2)
@@ -1499,14 +1890,24 @@ compare_models <- function(fit1, fit2) {
 
   candidates <- list()
 
+  # Candidates are fitted without the start check; it runs on the selected one.
+  control_cand <- control
+  control_cand$n_check_starts <- 0L
+
   # Fit k = 1, ..., k_max
+  # Per-candidate non-convergence warnings are collected into one warning below.
+  # Candidate Heywood warnings are repeated only for the selected model.
+  nonconv_muffle <- function(expr) withCallingHandlers(expr, warning = function(w) {
+    if (grepl("did not converge|^Heywood case|^Singular S_k", conditionMessage(w))) invokeRestart("muffleWarning")
+  })
+
   for (kk in seq_len(k_max)) {
     fit_k <- tryCatch(
-      fit_fa_em(S_list, nu, k = kk,
+      nonconv_muffle(fit_fa_em(S_list, nu, k = kk,
                 scale_method = scale_method,
                 alpha_normalization = alpha_normalization,
                 init_sigma = init_sigma,
-                control = control),
+                control = control_cand)),
       error = function(e) NULL
     )
     if (!is.null(fit_k)) {
@@ -1514,15 +1915,23 @@ compare_models <- function(fit1, fit2) {
     }
   }
 
-  # Fit free model (k = NULL = unconstrained)
+  # Fit free model (k = NULL = unconstrained). Its own warnings (e.g. never-observed
+  # pairs under the free model) are held back and repeated only if it is selected
+  # (audit P11).
+  free_warnings <- character()
   fit_free <- tryCatch(
-    fit_covcomb(S_list, nu,
+    withCallingHandlers(nonconv_muffle(fit_covcomb(S_list, nu,
                 scale_method = scale_method,
                 alpha_normalization = alpha_normalization,
                 init_sigma = init_sigma,
                 control = control,
                 se_method = "none",
-                n_factors = NULL),
+                n_factors = NULL,
+                unobserved = unobserved)),
+      warning = function(w) {
+        free_warnings <<- c(free_warnings, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      }),
     error = function(e) NULL
   )
   if (!is.null(fit_free)) {
@@ -1540,15 +1949,7 @@ compare_models <- function(fit1, fit2) {
     if (ic_method == "BIC") compute_bic(fit, nu) else compute_aic(fit)
   }, numeric(1L))
 
-  n_params_vals <- vapply(candidates, function(fit) {
-    p_v <- nrow(fit$Sigma_hat)
-    if (!is.null(fit$model) && identical(fit$model, "factor")) {
-      kf <- fit$n_factors
-      p_v * kf - kf * (kf - 1L) / 2L + p_v
-    } else {
-      p_v * (p_v + 1L) / 2L
-    }
-  }, numeric(1L))
+  n_params_vals <- vapply(candidates, .n_params, numeric(1L))
 
   ll_vals <- vapply(candidates, function(fit) {
     utils::tail(fit$history$log_likelihood, 1L)
@@ -1558,7 +1959,35 @@ compare_models <- function(fit1, fit2) {
     if (!is.null(fit$n_factors) && !is.na(fit$n_factors)) fit$n_factors else NA_integer_
   }, integer(1L))
 
+  conv_vals <- vapply(candidates, function(fit) isTRUE(fit$convergence$converged), logical(1L))
+
   best_idx <- which.min(ic_vals)
+
+  # A candidate that has not converged has a log-likelihood below its maximum, so its
+  # criterion is too high (T10 section 7, item 4). It is flagged, not dropped.
+  if (!all(conv_vals)) {
+    lab <- ifelse(is.na(nf_vals), "free", paste0("k = ", nf_vals))
+    warning(sprintf(paste0(
+      "%d of %d candidate models did not converge (%s); their log-likelihoods are below the ",
+      "maximum and their %s too high, which biases the choice against them%s. See ic_table$converged; ",
+      "increase control$max_iter."),
+      sum(!conv_vals), length(conv_vals), paste(lab[!conv_vals], collapse = ", "), ic_method,
+      if (!conv_vals[best_idx]) "; the selected model is one of them" else ""), call. = FALSE)
+  }
+
+  # Identification of the never-observed pairs under each candidate (audit P8, T8
+  # section 7 item 4): marked, not used to exclude candidates.
+  ids_all <- sort(unique(unlist(lapply(S_list, rownames))))
+  sets_ix <- lapply(S_list, function(S) match(rownames(S), ids_all))
+  ov_tol <- if (!is.null(control$overlap_tol)) control$overlap_tol else 1e-6
+  id_cnt <- vapply(candidates, function(fit) {
+    if (identical(fit$model, "factor")) {
+      .ident_counts(.ident_status(sets_ix, p, fit$n_factors,
+                                  Lambda = fit$Lambda_hat[ids_all, , drop = FALSE], tol = ov_tol))
+    } else {
+      .ident_counts(.ident_status(sets_ix, p, NULL))
+    }
+  }, numeric(3L))
 
   ic_table <- data.frame(
     n_factors = nf_vals,
@@ -1566,11 +1995,38 @@ compare_models <- function(fit1, fit2) {
     n_params  = n_params_vals,
     AIC       = vapply(candidates, compute_aic, numeric(1L)),
     BIC       = vapply(candidates, function(f) compute_bic(f, nu), numeric(1L)),
+    converged = conv_vals,
+    n_not_established = as.integer(id_cnt["n_not_established", ]),
+    n_not_identified  = as.integer(id_cnt["n_not_identified", ]),
     selected  = seq_along(candidates) == best_idx,
     stringsAsFactors = FALSE
   )
 
   result          <- candidates[[best_idx]]
   result$ic_table <- ic_table
+  if (identical(result$model, "free")) {
+    for (w in unique(free_warnings)) warning(w, call. = FALSE)
+  }
+  .loglik_omitted_warning(result$loglik_singular_input)
+  hw <- result$convergence$heywood
+  if (length(hw) > 0L) {
+    warning(sprintf(paste0(
+      "Heywood case in the selected %d-factor model: the unique variance of %s is at its lower bound ",
+      "(control$psi_floor times the variance). See fit$convergence$heywood."),
+      result$n_factors, paste(utils::head(hw, 5L), collapse = ", ")), call. = FALSE)
+  }
+
+  n_chk <- if (!is.null(control$n_check_starts)) control$n_check_starts else 4L
+  if (identical(result$model, "factor") && n_chk > 0L) {
+    ctrl_chk <- list(max_iter = 500L, tol = 1e-7, ridge = 1e-8, min_eigen = 1e-10,
+                     n_check_starts = 4L, check_seed = 1L, check_tol = 1e-2,
+               check_ll_tol = 0.05)
+    ctrl_chk[names(control)] <- control
+    v <- .validate_inputs(S_list, nu)
+    internal_data <- .preprocess_data(v$S_list, v$nu, scale_method, alpha_normalization)
+    result <- .start_check(result, v$S_list, v$nu, result$n_factors, scale_method,
+                           alpha_normalization, control, ctrl_chk, internal_data)
+    result$ic_table <- ic_table
+  }
   result
 }

@@ -61,15 +61,17 @@ essential for:
 When partial GRMs cover overlapping but non-identical sets of individuals, the
 combined matrix has entries (individual pairs) that are **never jointly observed**
 in any single GRM.  The unconstrained (free-$\Sigma$) Wishart EM model cannot
-identify those entries --- different starting values give different answers.
+identify those entries: the likelihood does not depend on them, and
+`fit_covcomb()` returns `NA` there.
 
-A **factor model** ($\Sigma = \Lambda\Lambda^\top + \Psi$) resolves this: if
-individual $i$'s factor loading $\Lambda[i,\cdot]$ is determined by their
-co-occurrence with shared individuals in one study, and individual $j$'s loading
-is determined in another study, then
-$\sigma_{ij} = \Lambda[i,\cdot] \cdot \Lambda[j,\cdot]$
-becomes identified through shared anchors --- even if $i$ and $j$ never appear
-in the same GRM.
+A **factor model** ($\Sigma = \Lambda\Lambda^\top + \Psi$) can determine
+them under conditions on the number of factors $k$ and on the overlaps: a
+cohort of at least $2k+1$ individuals determines its own loadings up to a
+rotation, and two cohorts sharing at least $k$ individuals (with loadings of
+rank $k$) are put in the same rotation. Then
+$\sigma_{ij} = \Lambda[i,\cdot] \cdot \Lambda[j,\cdot]$ is identified
+for $i$ and $j$ in different cohorts. With fewer shared individuals it is not.
+Values obtained this way rest on the factor model, not on observation.
 
 This is biologically natural: GRMs are driven by a small number of principal
 axes of population structure, and a low-rank factor model captures this
@@ -104,14 +106,20 @@ Y <- wheat.Y   # 599 x 4 phenotype matrix
 
 We compute the GRM from the complete marker matrix as the ground truth.
 
+All GRMs below use one **common reference**: markers are centred and scaled
+with the allele frequencies of the whole population (all 599 lines), and each
+cohort's GRM uses those standardised genotypes. Centring each cohort on its
+own sample would change what each GRM measures (its rows would sum to zero
+within the cohort), and such matrices do not follow the model.
+
 ```{r full-grm}
-compute_grm <- function(M) {
-  Ms <- scale(M, center = TRUE, scale = TRUE)
-  Ms[is.nan(Ms)] <- 0
-  tcrossprod(Ms) / ncol(Ms)
+Z <- scale(X, center = TRUE, scale = TRUE)   # common reference: all lines
+Z[is.nan(Z)] <- 0
+compute_grm <- function(rows, markers) {
+  tcrossprod(Z[rows, markers, drop = FALSE]) / length(markers)
 }
 
-G_full <- compute_grm(X)
+G_full <- compute_grm(seq_len(nrow(X)), seq_len(ncol(X)))
 n_total <- nrow(G_full)
 line_ids <- paste0("L", seq_len(n_total))
 dimnames(G_full) <- list(line_ids, line_ids)
@@ -195,30 +203,48 @@ for (nm in names(cohort_idx)) {
   chip <- platforms_map[[nm]]
   marker_idx <- platform_markers[[chip]]
 
-  G <- compute_grm(X[row_idx, marker_idx, drop = FALSE])
+  G <- compute_grm(row_idx, marker_idx)
   dimnames(G) <- list(ids, ids)
   S_list[[nm]] <- G
-  nu_vec[nm] <- length(marker_idx) - 1
+  nu_vec[nm] <- length(marker_idx)
 
   cat(sprintf("  %s: %d x %d GRM from %s (%d markers, nu = %d)\n",
               nm, nrow(G), ncol(G), chip, length(marker_idx), nu_vec[nm]))
 }
 ```
 
+**Degrees of freedom.** We set $\nu$ to the number of markers on each chip. This
+is not the precision of a GRM: linked markers carry overlapping information,
+so the effective $\nu$ is smaller and unknown. Estimates of $\Sigma$ change
+little with a common rescaling of $\nu$, but standard errors and the BIC choice
+of $k$ do; we check the latter below.
+
+## Which pairs can a factor model determine?
+
+```{r identifiability}
+identifiability_report(S_list, n_factors = "auto")$by_k[1:6, ]
+```
+
+Each cohort has at least 15 lines and adjacent cohorts share 5, so for up to
+$k = 5$ factors every never-observed pair is identified (the sufficient
+condition holds: cohorts of at least $2k+1$ lines sharing at least $k$). With
+6 or more factors they are not established.
+
 # Combining GRMs with CovCombR
 
 ## Choosing the Number of Factors
 
-For GRMs, `n_factors = "auto"` can be slow because the BIC search grid grows
-with matrix size.  Since population structure in wheat is well-captured by a few
-principal axes, we directly fit factor models with $k = 2, 3, 5$ and compare.
-This is the recommended approach for large GRMs.
+For GRMs, `n_factors = "auto"` is slow because it fits every $k$ up to
+$k_{\max}$. We fit $k = 2, 3, 5$ and the free model directly. Factor fits of
+40 individuals converge slowly, so they are run once with `max_iter = 5000` by
+`precompute-grm.R` (in the package's `vignettes/` folder) and loaded here. To
+save time the multi-start check (`control$n_check_starts`) is switched off
+there; the identification itself is established by the report above.
 
 ```{r fit-models}
-fit_2f   <- fit_covcomb(S_list, nu_vec, n_factors = 2, se_method = "none")
-fit_3f   <- fit_covcomb(S_list, nu_vec, n_factors = 3, se_method = "none")
-fit_5f   <- fit_covcomb(S_list, nu_vec, n_factors = 5, se_method = "none")
-fit_free <- fit_covcomb(S_list, nu_vec, n_factors = NULL, se_method = "none")
+pre <- readRDS("combining-grms-results.rds")
+fit_2f <- pre$fits$k2; fit_3f <- pre$fits$k3; fit_5f <- pre$fits$k5; fit_free <- pre$fits$free
+pre$info
 
 cat("=== Convergence ===\n")
 for (info in list(
@@ -226,43 +252,68 @@ for (info in list(
   list("5-factor", fit_5f), list("Free",     fit_free)
 )) {
   f <- info[[2]]
-  cat(sprintf("  %-10s %3d iterations, converged = %s\n",
+  cat(sprintf("  %-10s %4d iterations, converged = %s\n",
               info[[1]], f$convergence$iterations, f$convergence$converged))
 }
 ```
 
+```{r nonconv, include = FALSE}
+nonconv <- c("2-factor", "3-factor", "5-factor", "Free")[!sapply(
+  list(fit_2f, fit_3f, fit_5f, fit_free), function(f) isTRUE(f$convergence$converged))]
+nonconv_text <- if (length(nonconv)) paste0(
+  "The ", paste(nonconv, collapse = " and "), " fit", if (length(nonconv) > 1) "s" else "",
+  " stopped at the iteration limit. A fit that has not converged has a log-likelihood below its ",
+  "maximum, so its BIC is too high and the comparison below is biased against it ",
+  "(fit$convergence$est_distance estimates how far it still is from its limit). EM for factor ",
+  "models converges slowly.") else "All four fits converged."
+```
+
+`r nonconv_text`
+
 ## Model Comparison via BIC
 
+The parameter counts are the dimensions the design identifies (for the free
+model, only the jointly observed entries).
+
 ```{r model-bic}
-bic_row <- function(fit, label) {
-  ll <- tail(fit$history$log_likelihood, 1)
-  p  <- nrow(fit$Sigma_hat)
-  n_nu <- sum(nu_vec)
-  if (!is.null(fit$n_factors) && !is.na(fit$n_factors)) {
-    k <- fit$n_factors
-    d <- k * p - k * (k - 1) / 2 + p
-  } else {
-    d <- p * (p + 1) / 2
-  }
-  data.frame(Model = label, k = ifelse(!is.null(fit$n_factors) && !is.na(fit$n_factors),
-                                        fit$n_factors, "free"),
-             loglik = ll, n_params = d, BIC = -2 * ll + log(n_nu) * d)
-}
-
-ic_table <- rbind(
-  bic_row(fit_2f, "2-factor"), bic_row(fit_3f, "3-factor"),
-  bic_row(fit_5f, "5-factor"), bic_row(fit_free, "Free")
+fits <- list("2-factor" = fit_2f, "3-factor" = fit_3f, "5-factor" = fit_5f, "Free" = fit_free)
+ic_table <- data.frame(
+  Model    = names(fits),
+  loglik   = sapply(fits, function(f) tail(f$history$log_likelihood, 1)),
+  n_params = sapply(fits, function(f) f$n_params),
+  BIC      = sapply(fits, compute_bic, nu = nu_vec),
+  row.names = NULL
 )
-
 knitr::kable(ic_table, digits = 1,
              caption = "Model comparison by BIC (lower is better)")
 ```
 
+**Sensitivity to $\nu$.** Multiplying every $\nu_k$ by $c$ leaves each
+model's maximiser unchanged and multiplies log-likelihood differences by $c$,
+so BIC differences can be recomputed without refitting:
+
+```{r bic-nu}
+d_m2ll <- -2 * (ic_table$loglik - ic_table$loglik[1])
+d_np   <- ic_table$n_params - ic_table$n_params[1]
+N      <- sum(nu_vec)
+sens <- sapply(c(1, 1/4, 1/16, 1/64), function(cc) {
+  bic <- cc * d_m2ll + log(cc * N) * d_np
+  ic_table$Model[which.min(bic)]
+})
+names(sens) <- paste0("nu x ", c("1", "1/4", "1/16", "1/64"))
+sens
+```
+
+If the selected model changes over plausible values of $\nu$, report that the
+choice of $k$ is not determined by these data.
+
 ## Factor Loadings
 
 ```{r loadings}
-# Use the 3-factor model as the primary result
-fit_best <- fit_3f
+# The factor model with the lowest BIC (at the stated nu)
+fac <- ic_table$Model != "Free"
+fit_best <- fits[[ic_table$Model[fac][which.min(ic_table$BIC[fac])]]]
+fit_best$n_factors
 Lambda <- fit_best$Lambda_hat
 
 cat(sprintf("Factor loadings: %d lines x %d factors\n", nrow(Lambda), ncol(Lambda)))
@@ -299,6 +350,8 @@ We compare each model's predictions against the ground truth GRM (computed from
 all 1,279 markers), separately for observed and unobserved pairs.
 
 ```{r recovery-metrics}
+# NA where a model does not identify an entry (free model, never-observed pairs)
+safe_cor <- function(a, b) if (sum(!is.na(a)) > 2) cor(a, b, use = "complete.obs") else NA_real_
 eval_fit <- function(fit, label) {
   Sigma <- fit$Sigma_hat[demo_ids, demo_ids]
   err_all   <- Sigma[ut] - G_truth[ut]
@@ -313,9 +366,9 @@ eval_fit <- function(fit, label) {
                sqrt(mean(err_unobs^2)),
                sqrt(mean(err_all^2))),
     Correlation = c(
-      cor(Sigma[ut][obs_mask],   G_truth[ut][obs_mask]),
-      cor(Sigma[ut][unobs_mask], G_truth[ut][unobs_mask]),
-      cor(Sigma[ut],             G_truth[ut])
+      safe_cor(Sigma[ut][obs_mask],   G_truth[ut][obs_mask]),
+      safe_cor(Sigma[ut][unobs_mask], G_truth[ut][unobs_mask]),
+      safe_cor(Sigma[ut],             G_truth[ut])
     ),
     MAE = c(mean(abs(err_obs)), mean(abs(err_unobs)), mean(abs(err_all)))
   )
@@ -332,10 +385,11 @@ knitr::kable(metrics, digits = 4, row.names = FALSE,
              caption = "Recovery accuracy: observed vs. unobserved pairs")
 ```
 
-The key result: factor models achieve **meaningful correlation** with the ground
-truth on unobserved pairs, while the free model produces **negative or near-zero
-correlation** --- confirming that those entries are not identified under the
-unconstrained model.
+On never-observed pairs the free model returns `NA` (not identified); the
+factor models give values identified under their factor structure, whose
+agreement with the ground truth is shown in the table. Note that the ground
+truth here uses all markers, while each cohort's GRM uses one chip, so part of
+the error on observed pairs is marker sampling, not the method.
 
 ## Scatter Plots: Observed vs. Unobserved
 
@@ -355,7 +409,7 @@ ggplot(scatter_df, aes(x = Truth, y = Estimated, color = Status)) +
   facet_wrap(~Status) +
   labs(
     x = "True GRM (all markers)",
-    y = "Combined GRM (3-factor model)",
+    y = sprintf("Combined GRM (%d-factor model)", fit_best$n_factors),
     title = "Predicting Pairwise Relatedness: Observed vs. Unobserved Pairs",
     subtitle = sprintf(
       "Observed: r = %.3f, RMSE = %.4f  |  Unobserved: r = %.3f, RMSE = %.4f",
@@ -420,7 +474,7 @@ mat_to_df <- function(mat, label) {
 
 plot_df <- rbind(
   mat_to_df(G_truth,    "Ground Truth"),
-  mat_to_df(Sigma_best, "CovCombR (3-factor)")
+  mat_to_df(Sigma_best, sprintf("CovCombR (%d-factor)", fit_best$n_factors))
 )
 
 ggplot(plot_df, aes(x = Var1, y = Var2, fill = value)) +
@@ -451,14 +505,14 @@ n_eig <- min(20, length(eig_truth))
 eig_df <- data.frame(
   Index = rep(1:n_eig, 2),
   Eigenvalue = c(eig_truth[1:n_eig], eig_est[1:n_eig]),
-  Source = rep(c("Ground Truth", "3-Factor Model"), each = n_eig)
+  Source = rep(c("Ground Truth", "Selected Factor Model"), each = n_eig)
 )
 
 ggplot(eig_df, aes(x = Index, y = Eigenvalue, color = Source)) +
   geom_line(linewidth = 1) +
   geom_point(size = 2.5) +
   scale_color_manual(values = c("Ground Truth" = "#2166AC",
-                                "3-Factor Model" = "#E74C3C")) +
+                                "Selected Factor Model" = "#E74C3C")) +
   labs(x = "Eigenvalue index", y = "Eigenvalue",
        title = "Leading Eigenvalues: Ground Truth vs. Factor Model", color = NULL) +
   theme_minimal(base_size = 12) +
@@ -486,13 +540,13 @@ gblup <- function(y, G, prop_train = 0.7, seed = 42) {
 y_demo <- Y[demo_line_idx, 1]
 
 acc_truth <- gblup(y_demo, G_truth)
-acc_3f    <- gblup(y_demo, Sigma_best)
-acc_free  <- gblup(y_demo, fit_free$Sigma_hat[demo_ids, demo_ids])
+acc_best  <- gblup(y_demo, Sigma_best)
 
+# The free model has NA for never-observed pairs, so it cannot be used here.
 pred_df <- data.frame(
   GRM = c("Ground Truth (all markers)",
-          "CovCombR 3-Factor", "CovCombR Free"),
-  Accuracy = round(c(acc_truth, acc_3f, acc_free), 3)
+          sprintf("CovCombR %d-factor", fit_best$n_factors)),
+  Accuracy = round(c(acc_truth, acc_best), 3)
 )
 
 knitr::kable(pred_df,
@@ -503,32 +557,40 @@ knitr::kable(pred_df,
 
 ## Key Findings
 
-1. **Factor models predict unobserved relationships.** Pairs of individuals
-   that never appeared together in any partial GRM still have their relatedness
-   estimated with meaningful correlation to the ground truth.  The free model
-   fails completely on these pairs.
+1. **Factor models can estimate never-observed relationships** when the
+   cohorts are large enough and share enough individuals for the chosen $k$
+   (`identifiability_report()`). Those values rest on the factor model. The
+   free model does not identify them and returns `NA`.
 
 2. **Low-rank structure is natural for GRMs.** Population structure in the wheat
    lines is well-captured by a few factors, making the factor model both
    statistically efficient and biologically interpretable.
 
-3. **Downstream prediction accuracy is preserved.** Genomic prediction with the
-   combined GRM approaches that of the ground-truth GRM.
+3. **Downstream prediction.** The table above compares GBLUP accuracy with the
+   combined GRM and with the ground-truth GRM, on 40 lines and one split; it
+   is an illustration, not an estimate of accuracy.
 
 ## Practical Recommendations
 
-1. **Choose $k$ based on domain knowledge** rather than `n_factors = "auto"`
-   for large GRMs.  The number of major population subgroups is a good starting
-   point; compare 2--3 values of $k$ by BIC.
+1. **Use a common reference** for centring and scaling genotypes across
+   cohorts; GRMs centred within each cohort do not fit this model.
 
-2. **Set degrees of freedom to the number of markers** ($m - 1$) for each GRM.
+2. **Choose $k$ based on domain knowledge** rather than `n_factors = "auto"`
+   for large GRMs; compare 2--3 values by BIC, check each with
+   `identifiability_report()`, and report whether the choice changes over a
+   plausible range of $\nu$.
 
-3. **Use `scale_method = "estimate"`** when platforms differ in marker density.
+3. **Degrees of freedom.** The marker count overstates a GRM's precision; treat
+   standard errors and BIC choices from GRM inputs as approximate.
 
-4. **Inspect the factor loadings** ($\Lambda$) to verify that estimated factors
+4. **Use `scale_method = "estimate"`** when platforms differ in scale (the
+   ratios are identified only for connected cohorts).
+
+5. **Inspect the factor loadings** ($\Lambda$) to verify that estimated factors
    correspond to known population structure.
 
-5. **Validate with bootstrap SEs** for entries critical to downstream decisions.
+6. **Check convergence** (`fit$convergence`): factor fits of GRMs can need
+   thousands of iterations.
 
 # Session Information
 

@@ -224,9 +224,12 @@ test_that("print method reports both regimes without error", {
   expect_true(any(grepl("init_sigma", free_out)))
   expect_true(any(grepl("4 of 10", free_out)))
 
+  # Two studies of 3 variables sharing one: a 2-factor model identifies none of the
+  # never-observed pairs (audit P8, T8 section 3); the print must not claim it does.
   fa_out <- capture.output(print(identifiability_report(S_list, n_factors = 2L)))
   expect_true(any(grepl("factor", fa_out)))
-  expect_true(any(grepl("rest on that assumption", fa_out)))
+  expect_true(any(grepl("not identified", fa_out)))
+  expect_false(any(grepl("rest on that assumption", fa_out)))
 
   clean <- capture.output(print(identifiability_report(list(a = mk(c("v1", "v2"))))))
   expect_true(any(grepl("Every variable pair", clean)))

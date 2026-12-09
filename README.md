@@ -1,22 +1,30 @@
 # CovCombR: Combining Incomplete Genomic Relationship Matrices via Factor-Analytic EM
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Version](https://img.shields.io/badge/version-1.7.1-blue)](https://github.com/dakdemir-nmdp/CovCombR)
+[![Version](https://img.shields.io/badge/version-1.8.0-blue)](https://github.com/dakdemir-nmdp/CovCombR)
 [![R](https://img.shields.io/badge/R-%3E%3D4.0.0-blue)](https://www.r-project.org/)
+
+> **Notice (December 2026).** GitHub versions 1.5.0, 1.6.0 and 1.7.0 (October 2025 to November 2026)
+> had an error in the E-step. Their estimates are wrong whenever a study does not
+> observe every variable, most of all at small `nu`. Please update and rerun. CRAN 1.0 does not have
+> this error. [NEWS.md](NEWS.md) lists the affected commits, what changed in 1.8.0, and a
+> one-second check of an installed copy.
 
 ## Overview
 
-**CovCombR** combines incomplete covariance matrices — especially **Genomic Relationship Matrices (GRMs)** — from multiple studies into a single, complete estimate using the Expectation-Maximization (EM) algorithm. Its core strength is a **factor-analytic (FA) model** that can predict pairwise relatedness *even for individuals that never appeared in the same study*.
+**CovCombR** combines incomplete covariance matrices — especially **Genomic Relationship Matrices (GRMs)** — from multiple studies into a single estimate using the Expectation-Maximization (EM) algorithm. A **factor-analytic (FA) model** can also estimate pairwise relatedness for individuals that never appeared in the same study, when the design allows it.
 
-**Key capability:** When cohorts are genotyped on different SNP platforms with only partial individual overlap, the FA model (Σ = ΛΛ⊤ + Ψ) leverages shared anchor individuals to infer relationships between individuals that were never jointly observed — something no unconstrained model can do.
+**Key capability:** When cohorts are genotyped on different SNP platforms with only partial individual overlap, the FA model (Σ = ΛΛ⊤ + Ψ) can determine relationships between individuals never observed together, provided the cohorts are large enough and share enough individuals for the chosen number of factors (below). `identifiability_report()` checks this for a given design; values it cannot determine are returned as `NA`.
 
 ### Why Factor-Analytic Models for GRMs?
 
 GRMs are inherently low-rank: population structure is driven by a small number of principal axes. A factor model exploits this by estimating per-individual loadings (Λ) on k latent factors, so that:
 
-- If individual *i*'s loading is determined via shared anchors in Cohort 1, and
-- individual *j*'s loading is determined via shared anchors in Cohort 2,
-- then their relatedness σᵢⱼ = Λ[i,·] · Λ[j,·] is **identified** — even though *i* and *j* never appeared in the same GRM.
+- each cohort of at least 2k + 1 individuals determines its own loadings (up to a rotation),
+- two cohorts sharing at least k individuals (with loadings of rank k) are put in the same rotation,
+- so the relatedness σᵢⱼ = Λ[i,·] · Λ[j,·] of individuals in different cohorts is **identified** under the k-factor model — even though *i* and *j* never appeared in the same GRM. With fewer shared individuals it is not (with k − 1 shared there are two different solutions with the same fit).
+
+Such values rest on the factor model, not on observation, and should be reported that way.
 
 This makes CovCombR uniquely suited for:
 
@@ -51,7 +59,10 @@ fit <- fit_covcomb(
   se_method = "plugin"
 )
 
-# Combined GRM — including predicted entries for unobserved pairs
+# Which never-observed pairs does the 3-factor model determine?
+identifiability_report(list(GRM1 = G1, GRM2 = G2, GRM3 = G3), n_factors = 3)
+
+# Combined GRM: never-observed pairs are estimated where identified, NA otherwise
 GRM_combined <- coef(fit)
 
 # Factor loadings reveal population structure
@@ -69,9 +80,10 @@ fit_5f <- fit_covcomb(S_list, nu, n_factors = 5, se_method = "none")
 
 # Or use automatic selection (best for small problems)
 fit_auto <- fit_covcomb(S_list, nu, n_factors = "auto")
+fit_auto$ic_table   # BIC, convergence, never-observed pairs not determined
 ```
 
-**Rule of thumb:** Set k equal to the number of major population subgroups. For large GRMs, manually compare 2–3 values of k via BIC rather than using `n_factors = "auto"`.
+**Rule of thumb:** Set k equal to the number of major population subgroups. For large GRMs, compare 2–3 values of k by BIC rather than using `n_factors = "auto"`. Two cautions: BIC does not check identification (check `identifiability_report()` for each k), and the choice of k depends on ν — for GRMs, whose effective degrees of freedom are uncertain, refit over a range of ν and report whether the choice changes.
 
 ## When to Use CovCombR
 
@@ -86,10 +98,9 @@ fit_auto <- fit_covcomb(S_list, nu, n_factors = "auto")
 | Requirement | Value | Why |
 |-------------|-------|-----|
 | Studies (K) | ≥ 2 | Need multiple sources to combine |
-| Variables (p) | ≥ 3 | Covariance estimation requires variance |
-| Connectivity | All variables connected | Ensures identifiability |
-| Sample size (ν) | ≥ p_k per study | Statistical requirement for Wishart |
-| Overlap | > 50% recommended | Better stability and coverage |
+| Connectivity | All variables connected | Pairs across components are never identified |
+| Degrees of freedom | For each study's variable set, the total ν of the studies observing all of it ≥ its size | Existence of the estimate; a single study may have ν_k < p_k |
+| FA model, k factors | Studies of ≥ 2k + 1 variables sharing ≥ k | Identifies never-observed pairs (sufficient; `identifiability_report()`) |
 
 **✗ When NOT to use CovCombR:**
 - You have a complete GRM from one study → use standard methods
@@ -109,7 +120,7 @@ fit <- fit_covcomb(S_list, nu, n_factors = 3)
 ```
 
 **Advantages:**
-- ✅ Predicts unobserved pairwise relationships via shared factor loadings
+- ✅ Estimates never-observed pairwise relationships via shared factor loadings, where the design identifies them
 - ✅ Parsimonious: fewer parameters than free model
 - ✅ Biologically interpretable (factors ≈ population structure axes)
 - ✅ Regularized by construction (low-rank + diagonal)
@@ -127,7 +138,7 @@ fit <- fit_covcomb(S_list, nu, n_factors = NULL)
 - ✅ No assumption about covariance structure
 - ✅ Appropriate when all pairs are observed in at least one study
 
-**Limitation:** Cannot reliably estimate entries for pairs never jointly observed.
+**Limitation:** Pairs never jointly observed are not identified; they are returned as `NA` (or, with `unobserved = "maxdet"`, filled by the maximum-determinant completion, which assumes conditional independence).
 
 ## Main Function Reference
 
@@ -139,7 +150,7 @@ fit <- fit_covcomb(
   nu,                      # Degrees of freedom (n_markers - 1 for GRMs)
   n_factors = "auto",      # "auto" (default), integer k, or NULL/"free"
   scale_method = "none",   # "none" or "estimate"
-  se_method = "plugin",    # "none", "plugin", "bootstrap", "sem"
+  se_method = "plugin",    # "none", "plugin", "information", "bootstrap"
   control = list()         # Advanced options
 )
 ```
@@ -156,17 +167,20 @@ fit <- fit_covcomb(
 - Can have different dimensions (partial overlap)
 
 **nu** — Named vector of degrees of freedom
-- For GRMs: number of markers - 1
 - For covariance matrices: sample size - 1
+- For GRMs: there is no exact value. The number of markers overstates the information (linkage disequilibrium); estimates, standard errors and the BIC choice of k depend on ν, so report how results change over a plausible range.
 
 **se_method** — Standard error computation
 
 | Method | Speed | Use For | Caveat |
 |--------|-------|---------|--------|
 | `"none"` | Instant | Exploration only | No SEs computed |
-| `"plugin"` | Fast | Quick diagnostics | Anti-conservative |
-| `"bootstrap"` | Slow | **Publication** | Most reliable |
-| `"sem"` | Medium | Large problems | Experimental, validate |
+| `"plugin"` (default) | Instant | Free and factor models | Upper bound with fixed scales (exact with complete data); can be too small with `scale_method = "estimate"` |
+| `"information"` | Fast | Free model | Exact (expected information), scale factors included |
+| `"bootstrap"` | Slow | Factor models: never-observed but identified pairs | Valid only under the fitted model |
+| `"sem"` | — | Deprecated | Use `"information"` |
+
+Every method returns `NA` for entries the design does not identify.
 
 ### Return Value
 
@@ -186,65 +200,59 @@ fit$model          # "factor" or "free"
 fit$alpha_hat      # Scale factors (if scale_method = "estimate")
 
 coef(fit)          # Extract Sigma_hat
-fitted(fit)        # Extract S_hat
+fitted(fit)        # Extract S_hat (equal to Sigma_hat)
+fit$identifiability$status   # observed / identified / not established / not identified
 ```
 
-## Complete Workflow: Multi-Platform GRM Combination
+## Complete Workflow: Two Cohorts with Partial Overlap
+
+The variables of a GRM are individuals.
 
 ```r
 library(CovCombR)
 
-# Realistic scenario: 3 genomic studies with partial overlap
 set.seed(2025)
 p <- 12
-var_names <- paste0("SNP", 1:p)
+ids <- paste0("ind", 1:p)
 
-# True genetic relationship matrix
+# True relationship matrix: two families (a two-factor structure)
 true_GRM <- diag(p)
-true_GRM[1:6, 1:6] <- 0.4  # Related individuals block 1
-true_GRM[7:12, 7:12] <- 0.35  # Related individuals block 2
+true_GRM[1:6, 1:6] <- 0.4
+true_GRM[7:12, 7:12] <- 0.35
 diag(true_GRM) <- 1
-dimnames(true_GRM) <- list(var_names, var_names)
+dimnames(true_GRM) <- list(ids, ids)
 
-# Study 1: SNPs 1-8 (1000 markers)
-GRM1 <- rWishart(1, 1000, true_GRM[1:8, 1:8])[,,1] / 1000
-dimnames(GRM1) <- list(var_names[1:8], var_names[1:8])
+# Cohort 1: individuals 1-8; cohort 2: individuals 5-12 (4 shared).
+# Pairs (1-4, 9-12) are never genotyped in the same cohort.
+G1 <- rWishart(1, 1000, true_GRM[1:8, 1:8])[, , 1] / 1000
+G2 <- rWishart(1, 1200, true_GRM[5:12, 5:12])[, , 1] / 1200
+dimnames(G1) <- list(ids[1:8], ids[1:8])
+dimnames(G2) <- list(ids[5:12], ids[5:12])
+S_list <- list(Cohort1 = G1, Cohort2 = G2)
+nu <- c(Cohort1 = 1000, Cohort2 = 1200)
 
-# Study 2: SNPs 5-12 (1200 markers)
-GRM2 <- rWishart(1, 1200, true_GRM[5:12, 5:12])[,,1] / 1200
-dimnames(GRM2) <- list(var_names[5:12], var_names[5:12])
+# Cohorts of 8 >= 2k + 1 sharing 4 >= k: the cross pairs are identified for k = 1, 2, 3
+identifiability_report(S_list, n_factors = "auto")$by_k
 
-# Study 3: SNPs 1-4, 9-12 (900 markers)
-idx3 <- c(1:4, 9:12)
-GRM3 <- rWishart(1, 900, true_GRM[idx3, idx3])[,,1] / 900
-dimnames(GRM3) <- list(var_names[idx3], var_names[idx3])
+fit <- fit_covcomb(S_list, nu, n_factors = 2, se_method = "bootstrap",
+                   control = list(bootstrap = list(B = 200, seed = 2025)))
 
-# Combine with 3-factor model and bootstrap SEs
-fit <- fit_covcomb(
-  S_list = list(Study1 = GRM1, Study2 = GRM2, Study3 = GRM3),
-  nu = c(Study1 = 1000, Study2 = 1200, Study3 = 900),
-  n_factors = 3,
-  se_method = "bootstrap",
-  control = list(bootstrap = list(B = 200, seed = 2025, progress = TRUE))
-)
-
-# Combined GRM — includes predicted entries for unobserved pairs
-GRM_combined <- coef(fit)
-GRM_se <- fit$Sigma_se
-
-# Factor loadings reveal population structure
-print(round(fit$Lambda_hat, 3))
-
-# Test: Is relatedness between SNP1-SNP10 significant?
-# (These were NEVER observed together in any study!)
-est <- GRM_combined[1, 10]
-se <- GRM_se[1, 10]
-z <- est / se
-p_val <- 2 * pnorm(abs(z), lower.tail = FALSE)
-
-cat(sprintf("Predicted relatedness: %.3f ± %.3f\n", est, se))
-cat(sprintf("p-value: %.4f\n", p_val))
+fit$identifiability$status["ind1", "ind10"]          # "identified"
+c(estimate = fit$Sigma_hat["ind1", "ind10"],
+  se = fit$Sigma_se["ind1", "ind10"],
+  truth = true_GRM["ind1", "ind10"])
 ```
+
+The estimate for `ind1`–`ind10` comes from the two-factor model, and its bootstrap SE assumes that model
+and the stated ν.
+
+### GRM inputs: limits
+
+- **Centring.** Centre and scale all cohorts' genotypes with a common reference (the same allele
+  frequencies). GRMs centred within each cohort do not follow this model.
+- **Degrees of freedom.** The marker count is not the precision of a GRM; see `nu` above.
+- **Which Σ.** State whether the combined matrix is meant as the relationship matrix of these individuals
+  under the common reference, and that never-observed entries rest on the factor model.
 
 ## Documentation
 
@@ -262,10 +270,9 @@ vignette("combining-grms-factor-model")      # ★ FA models for GRMs with unobs
 vignette("standard-errors")                  # SE method selection guide
 vignette("study-design-guide")               # Design recommendations
 
-# Advanced topics
-vignette("advanced-configuration")           # Scale parameters, control options
-vignette("combining-grms")                   # General genomic applications
+# Methods and power
 vignette("statistical-methods")              # Mathematical foundations
+vignette("power-analysis-3x3")               # Simulation: bias, coverage and power
 
 # Reference
 ?fit_covcomb                                 # Complete function documentation
@@ -290,16 +297,19 @@ print(fit)
 
 ### Publication-Quality Inference
 ```r
-# Bootstrap SEs (recommended)
+# Free model, exact SEs
+fit <- fit_covcomb(S_list, nu, n_factors = NULL, se_method = "information")
+
+# Factor model: bootstrap SEs, valid under the fitted model
 fit <- fit_covcomb(S_list, nu, n_factors = 3, se_method = "bootstrap",
                   control = list(bootstrap = list(B = 200)))
 ```
 
 ### Heterogeneous Scales (e.g., Multi-Platform GRMs)
 ```r
-# Estimate scale factors when SNP chips differ in marker density
+# Estimate scale factors when platforms differ in scale
 fit <- fit_covcomb(S_list, nu, n_factors = 3, scale_method = "estimate")
-print(fit$alpha_hat)  # Relative scales per platform
+print(fit$alpha_hat)  # Relative scales per platform (identified only for connected cohorts)
 ```
 
 ## Statistical Background
@@ -308,7 +318,7 @@ print(fit$alpha_hat)  # Relative scales per platform
 
 Given K studies observing overlapping variable subsets:
 
-$$\mathbf{S}_k \sim \text{Wishart}(\nu_k, \alpha_k \boldsymbol{\Sigma}_{\mathcal{O}_k})$$
+$$\nu_k \mathbf{S}_k \sim \text{Wishart}(\nu_k, \alpha_k \boldsymbol{\Sigma}_{\mathcal{O}_k})$$
 
 The EM algorithm iterates between:
 - **E-step**: Compute conditional expectations of missing blocks
@@ -326,7 +336,7 @@ where:
 - **k** = number of latent factors (population subgroups)
 
 The M-step uses **Rubin & Thayer (1982)** inner iterations to update Λ and Ψ, followed by varimax rotation for interpretability. This low-rank structure enables:
-1. **Prediction of unobserved pairs** via the inner product Λ[i,·] · Λ[j,·]
+1. **Estimates for never-observed pairs** via the inner product Λ[i,·] · Λ[j,·], where the design identifies them
 2. **Regularization** through the rank-k + diagonal constraint
 3. **Biological interpretability** of factors as population structure axes
 
@@ -336,30 +346,30 @@ See `vignette("statistical-methods")` and `vignette("combining-grms-factor-model
 
 **Computational complexity:** O(K × p³) per iteration
 
-**Typical convergence:** 20-100 iterations (FA model); 50-200 (free model)
+**Convergence:** EM converges linearly; sparse designs and factor models with `scale_method = "estimate"` can need thousands of iterations. Check `fit$convergence` (the fit warns when `max_iter` is reached).
 
 **For large GRMs (p > 100):**
 - Use factor model (`n_factors = k`) — fewer parameters, faster convergence
 - Start with `se_method = "none"` to assess convergence
 - Set `n_factors` manually rather than `"auto"`
-- Consider `se_method = "sem"` (validate against bootstrap)
 
 ## Troubleshooting
 
 **Convergence issues?**
 - Increase `max_iter` or relax `tol`
 - Try `init_sigma = "identity"`
-- Increase ridge: `control = list(ridge = 1e-6)`
+- Use `init_sigma = "avg_padded"` for a data-based start
 
 **Non-positive definite estimates?**
-- Check overlap: all individuals connected through shared anchors?
+- Check overlap: are all individuals connected through shared individuals?
 - Increase ridge regularization
 - Use `scale_method = "estimate"` if heterogeneous scaling
 - Try factor model — it's regularized by construction
 
 **Factor model: how many factors?**
 - Start with k = number of known population subgroups
-- Compare 2–3 values by BIC
+- Compare 2–3 values by BIC, for each check `identifiability_report(S_list, n_factors = k)`
+- The choice depends on ν; check it over a plausible range
 - Use `n_factors = "auto"` for small problems only
 
 See `vignette("study-design-guide")` for comprehensive diagnostics.
@@ -379,7 +389,7 @@ If you use CovCombR in your research, please cite:
 
 ```
 Akdemir, D. (2025). CovCombR: Combining Incomplete Covariance Matrices
-with Factor-Analytic EM. R package version 1.7.1.
+with Factor-Analytic EM. R package version 1.8.0.
 https://github.com/dakdemir-nmdp/CovCombR
 ```
 

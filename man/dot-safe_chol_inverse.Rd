@@ -4,7 +4,13 @@
 \alias{.safe_chol_inverse}
 \title{Safe Cholesky Decomposition and Inversion}
 \usage{
-.safe_chol_inverse(A, ridge = 1e-08, max_attempts = 5, return_chol = FALSE)
+.safe_chol_inverse(
+  A,
+  ridge = 1e-08,
+  max_attempts = 5,
+  return_chol = FALSE,
+  rcond_min = 1e-12
+)
 }
 \arguments{
 \item{A}{Matrix to invert via Cholesky}

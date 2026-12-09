@@ -19,7 +19,9 @@ Compute Bayesian Information Criterion (BIC) for a fitted covcomb model
 }
 \details{
 BIC is computed as -2 * log_likelihood + log(n) * k, where k is the number
-of free parameters and n is the total sample size (sum of degrees of freedom).
+of identified parameters (see \code{compute_aic}) and n is the total sample size
+(sum of degrees of freedom). Criteria are comparable only between fits to the same
+data with the same \code{nu}; they cannot be used to choose \code{nu}.
 }
 \examples{
 \dontrun{

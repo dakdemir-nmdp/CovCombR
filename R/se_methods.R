@@ -70,6 +70,8 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
   control_boot <- control
   if (!is.list(control_boot)) control_boot <- list()
   if (is.list(control_boot)) control_boot$bootstrap <- NULL
+  # No start-dependence check inside replicates (P2): it multiplies the cost.
+  control_boot$n_check_starts <- 0L
 
   p <- nrow(Sigma_hat)
   dim_names <- dimnames(Sigma_hat)
@@ -109,6 +111,7 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
   })
 
   successes <- 0L
+  not_converged <- 0L
   sigma_samples <- vector("list", B)
   failed_indices <- integer(0)
 
@@ -142,8 +145,8 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
       sigma_sub <- Sigma_hat[vars, vars, drop = FALSE]
       alpha_k <- alpha_hat[[info$id]]
       if (is.null(alpha_k) || is.na(alpha_k)) alpha_k <- 1
-      # Generate Wishart matrix
-      W_sim <- stats::rWishart(1, info$nu, alpha_k * sigma_sub)[,,1]
+      # Generate Wishart matrix (any nu for which the distribution exists; audit P7, T6 E)
+      W_sim <- .r_wishart(info$nu, alpha_k * sigma_sub, info$id)
       # Convert to sample covariance (to match input format)
       sim_mat <- W_sim / info$nu
       dimnames(sim_mat) <- list(vars, vars)
@@ -151,8 +154,9 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
     }
     nu_boot <- nu[sample_names]
 
+    # Replicate warnings (non-convergence, Heywood, ...) are counted, not shown.
     fit_boot <- tryCatch(
-      if (is.null(n_factors)) {
+      suppressWarnings(if (is.null(n_factors)) {
         fit_covcomb(
           S_list = S_boot,
           nu = nu_boot,
@@ -173,7 +177,7 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
           init_sigma = init_sigma_boot,
           control = control_boot
         )
-      },
+      }),
       error = function(e) {
         if (verbose) {
           message(sprintf("Bootstrap replicate %d failed: %s", b, e$message))
@@ -182,15 +186,19 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
       }
     )
 
-    if (is.null(fit_boot) || !isTRUE(fit_boot$convergence$converged)) {
+    # Non-converged replicates are kept (audit P7, T9 section 5): dropping them
+    # leaves a selected sample, and with the P4 stopping rule a replicate that hits
+    # max_iter is still close to its fixed point. They are counted and reported.
+    if (is.null(fit_boot)) {
       failed_indices <- c(failed_indices, b)
-      if (!is.null(fit_boot) && verbose) {
-        message(sprintf(
-          "Bootstrap replicate %d did not converge (iterations: %d, final change: %.3e).",
-          b, fit_boot$convergence$iterations, fit_boot$convergence$final_rel_change
-        ))
-      }
     } else {
+      if (!isTRUE(fit_boot$convergence$converged)) {
+        not_converged <- not_converged + 1L
+        if (verbose) {
+          message(sprintf("Bootstrap replicate %d did not converge (iterations: %d).",
+                          b, fit_boot$convergence$iterations))
+        }
+      }
       successes <- successes + 1L
       sigma_boot <- fit_boot$Sigma_hat
       if (!is.null(row_names) && !is.null(col_names)) {
@@ -218,9 +226,17 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
   sigma_se <- apply(sample_array, c(1, 2), stats::sd)
   dimnames(sigma_se) <- dim_names
 
+  if (not_converged > 0L) {
+    warning(sprintf(paste0(
+      "%d of %d bootstrap replicates did not converge in max_iter iterations; they are ",
+      "kept (see fit$bootstrap$not_converged). Increase control$max_iter if many do not."),
+      not_converged, successes), call. = FALSE)
+  }
+
   meta <- list(
     B = B,
     successes = successes,
+    not_converged = not_converged,
     failures = B - successes,
     failed_indices = if (length(failed_indices)) failed_indices else NULL,
     seed = seed
@@ -431,8 +447,8 @@ compute_se_sem <- function(fit_result, S_list, nu,
                               h = h, ridge = ridge)
 
   # Step 4: Compute observed information
-  # Correct formula (Meng & Rubin 1991): I_obs = (I - R) * I_com
-  # where I_mis = R * I_com, so I_obs = I_com - R * I_com
+  # Meng & Rubin (1991): I_obs = I_com - I_mis with I_mis = I_com R for the convention
+  # R[i, j] = dM_i / dtheta_j used by compute_em_rate_matrix.
   # Check spectral radius of R first
   eig_R <- eigen(R, symmetric = FALSE, only.values = TRUE)$values
   spectral_radius_R <- max(Mod(eig_R))
@@ -458,7 +474,9 @@ compute_se_sem <- function(fit_result, S_list, nu,
     )
     I_obs <- I_com
   } else {
-    I_obs <- I_minus_R %*% I_com
+    # R[i, j] = dM_i / dtheta_j, so I_obs = I_com (I - R) (audit P7, T9 section 4;
+    # (I - R) I_com gave relative errors up to 7e5 with missing data).
+    I_obs <- I_com %*% I_minus_R
   }
 
   # Symmetrize to correct numerical errors
@@ -770,4 +788,103 @@ matrix_sqrt <- function(A, ridge = 1e-8) {
   A_sqrt <- eig_decomp$vectors %*% diag(eig_vals_sqrt) %*%
             t(eig_decomp$vectors)
   A_sqrt
+}
+
+# Draw W ~ Wishart(nu, V) for every nu where the distribution exists (audit P7, T6 E):
+# nu > p - 1 (Bartlett decomposition when nu < p, where stats::rWishart refuses), or
+# integer nu < p (singular Wishart, X'X with nu rows). Otherwise there is none.
+.r_wishart <- function(nu, V, id = "") {
+  p <- nrow(V)
+  if (nu >= p) return(stats::rWishart(1, nu, V)[, , 1])
+  L <- t(chol(V))
+  if (nu > p - 1) {
+    A <- matrix(0, p, p)
+    diag(A) <- sqrt(stats::rchisq(p, nu - seq_len(p) + 1))
+    A[lower.tri(A)] <- stats::rnorm(p * (p - 1) / 2)
+    LA <- L %*% A
+    return(tcrossprod(LA))
+  }
+  if (abs(nu - round(nu)) < 1e-8 && nu >= 1) {
+    X <- matrix(stats::rnorm(round(nu) * p), round(nu)) %*% t(L)
+    return(crossprod(X))
+  }
+  stop(sprintf(paste0(
+    "Bootstrap: no Wishart distribution for study '%s' (nu_k = %g is not an integer and ",
+    "nu_k <= |O_k| - 1 = %d), so it cannot be simulated."), id, nu, p - 1), call. = FALSE)
+}
+
+#' Standard errors from the expected information (free model)
+#'
+#' Exact expected information of the observed-data likelihood in the jointly
+#' observed entries of Sigma, and in log alpha_k when scales are estimated (with
+#' the normalisation as a constraint): I[a, b] = sum_k nu_k / 2 tr(P_k E_a P_k E_b).
+#' Never-observed pairs get NA. Audit P7, theory/audit/T9_standard_errors.md section 1.
+#'
+#' @keywords internal
+compute_se_information <- function(Sigma_hat, alpha_hat = NULL, S_list, nu,
+                                   scale_method = "none", alpha_normalization = "geometric",
+                                   max_params = 5000L) {
+  p <- nrow(Sigma_hat)
+  ids <- rownames(Sigma_hat)
+  K <- length(S_list)
+  sets <- lapply(S_list, function(S) match(rownames(S), ids))
+  obs <- matrix(FALSE, p, p)
+  for (o in sets) obs[o, o] <- TRUE
+  idx <- which(obs & upper.tri(obs, diag = TRUE), arr.ind = TRUE)
+  m <- nrow(idx)
+  if (m > max_params) {
+    stop(sprintf(paste0(
+      "se_method = 'information': %d observed entries (limit %d); the information matrix ",
+      "would be too large. Use se_method = 'plugin' (an upper bound)."), m, max_params), call. = FALSE)
+  }
+  est <- identical(scale_method, "estimate")
+  n_par <- m + if (est) K else 0L
+  pid <- matrix(0L, p, p)
+  pid[idx] <- seq_len(m)
+  pid[idx[, 2:1]] <- seq_len(m)
+  I <- matrix(0, n_par, n_par)
+  for (k in seq_len(K)) {
+    o <- sets[[k]]
+    q <- length(o)
+    nu_k <- nu[[names(S_list)[k]]]
+    Q <- .safe_chol_inverse(.symmetrize(Sigma_hat[o, o, drop = FALSE]), ridge = 0)
+    loc <- which(upper.tri(diag(q), diag = TRUE), arr.ind = TRUE)
+    ii <- loc[, 1]
+    jj <- loc[, 2]
+    g <- pid[cbind(o[ii], o[jj])]
+    w <- ifelse(ii == jj, 1 / sqrt(2), sqrt(2))
+    Tm <- Q[ii, jj, drop = FALSE] * Q[jj, ii, drop = FALSE] + Q[ii, ii, drop = FALSE] * Q[jj, jj, drop = FALSE]
+    I[g, g] <- I[g, g] + nu_k / 2 * outer(w, w) * Tm
+    if (est) {
+      a <- m + k
+      cross <- nu_k / 2 * ifelse(ii == jj, 1, 2) * Q[cbind(ii, jj)]
+      I[g, a] <- I[g, a] + cross
+      I[a, g] <- I[a, g] + cross
+      I[a, a] <- I[a, a] + nu_k * q / 2
+    }
+  }
+  V <- NULL
+  if (est) {
+    al <- if (is.null(alpha_hat)) rep(1, K) else as.numeric(alpha_hat[names(S_list)])
+    G <- matrix(0, 1, n_par)
+    G[1, m + seq_len(K)] <- if (identical(alpha_normalization, "arithmetic")) al else 1
+    M <- rbind(cbind(I, t(G)), cbind(G, 0))
+    Minv <- tryCatch(solve(M), error = function(e) NULL)
+    if (is.null(Minv)) {
+      warning(paste0(
+        "se_method = 'information': the information matrix is singular with estimated scales ",
+        "(studies form more than one connected component, so alpha ratios across them are not ",
+        "identified). Standard errors set to NA."), call. = FALSE)
+      V <- matrix(NA_real_, m, m)
+    } else {
+      V <- Minv[seq_len(m), seq_len(m), drop = FALSE]
+    }
+  } else {
+    V <- tryCatch(chol2inv(chol(I)), error = function(e) solve(I))
+  }
+  se <- matrix(NA_real_, p, p, dimnames = dimnames(Sigma_hat))
+  v <- sqrt(pmax(diag(V), 0))
+  se[idx] <- v
+  se[idx[, 2:1]] <- v
+  list(Sigma_se = se, information = list(matrix = I, entries = idx))
 }

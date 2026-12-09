@@ -20,7 +20,8 @@ test_that("SEM method computes without error for simple case", {
   nu <- c(s1 = 50, s2 = 60)
 
   # Fit model first
-  fit <- fit_covcomb(S_list, nu, se_method = "none")
+  # compute_se_sem() needs the full matrix; keep start values (2026-11-29)
+  fit <- fit_covcomb(S_list, nu, se_method = "none", unobserved = "start")
 
   # Test SEM directly
   sem_result <- CovCombR:::compute_se_sem(

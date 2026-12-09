@@ -23,308 +23,188 @@ library(CovCombR)
 
 ## Overview
 
-Standard errors (SEs) quantify uncertainty in your combined covariance estimates. CovCombR offers three SE methods, each with distinct trade-offs:
+Standard errors (SEs) quantify the sampling uncertainty of the combined covariance estimate.
+CovCombR offers four methods:
 
-| Method | Speed | Reliability | Best For |
-|--------|-------|-------------|----------|
-| **plugin** | Fast (seconds) | Anti-conservative | Quick diagnostics |
-| **bootstrap** | Slow (minutes) | Most reliable | Publication, inference |
-| **sem** | Medium | Experimental | Large problems (validate!) |
+| Method | What it is | Models | Speed |
+|--------|------------|--------|-------|
+| **plugin** (default) | Complete-data Wishart variance with the degrees of freedom of the studies observing each pair | free and factor | instant |
+| **information** | Exact: inverse expected information of the observed-data likelihood, scale factors included | free | fast |
+| **bootstrap** | Parametric Wishart resampling and refitting | free and factor | slow |
+| **sem** | Deprecated (use `information`) | free | — |
 
-**Key insight:** The default `n_factors = "auto"` selects an identifiable model before computing SEs. For variable pairs that were never jointly observed, even the bootstrap SE is valid only when the underlying covariance is identified — which requires a factor model when the free-Σ model is not identified.
+Two facts decide which to use.
 
----
-
-## Which Method Should I Use?
-
-### Decision Tree
-
-```
-Do you need standard errors at all?
-├─ NO → se_method = "none" (fastest)
-└─ YES
-   ├─ Quick diagnostic / exploratory analysis?
-   │  └─ YES → se_method = "plugin"
-   │     ⚠️  WARNING: Anti-conservative for imputed entries
-   │
-   └─ Publication / formal inference?
-      ├─ Small-medium problem (p < 50)?
-      │  └─ YES → se_method = "bootstrap" (RECOMMENDED)
-      │
-      └─ Large problem (p > 50, bootstrap too slow)?
-         └─ YES → se_method = "sem"
-            ⚠️  EXPERIMENTAL: Validate against bootstrap on subset
-```
+1. **An SE exists only for an entry the data identify.** Under the free model those are the pairs
+   observed together in some study. A factor model can identify more, depending on the number of
+   factors and the overlaps (`identifiability_report()`). Every method returns `NA` for entries that are
+   not identified; a finite number there would describe the start or the optimiser, not the data.
+2. **With fixed scales the plug-in SE is an upper bound** on the exact SE, and equal to it with complete
+   data. It ignores the information that other studies carry through the imputation, so it is
+   conservative. With `scale_method = "estimate"` it ignores the uncertainty of
+   the scale factors and can be too small; use `information` there.
 
 ---
 
-## Method 1: Plugin Standard Errors
+## Example data
 
-Plugin SEs use the asymptotic Fisher information, assuming the Wishart variance formula applies directly:
+Five variables from a one-factor model, observed in two studies that share variables 2 and 3. The
+pairs (1, 4), (1, 5) are never observed together.
 
-$$
-\text{Var}(\hat{\Sigma}_{ij}) \approx \frac{1}{\sum_k \nu_k \cdot \mathbb{1}(i,j \in \mathcal{O}_k)}
-\left( \Sigma_{ij}^2 + \Sigma_{ii}\Sigma_{jj} \right)
-$$
-
-**Critical limitation:** Plugin SEs ignore EM imputation uncertainty. They are anti-conservative for entries that rely on imputation. They return `NA` for entries never directly observed (under the free model), which is honest but not useful for factor-model fits where those entries are identified.
-
-### Example
-
-```{r plugin_example}
+```{r data}
 set.seed(2025)
-data(iris)
+p <- 5
+v <- paste0("V", 1:p)
+lambda <- c(0.9, 0.8, 0.7, 0.8, 0.6)
+true_Sigma <- tcrossprod(lambda) + diag(1 - lambda^2)
+dimnames(true_Sigma) <- list(v, v)
 
-# Three iris studies with partial overlap across all four variables
-S_list <- list(
-  Study1 = cov(iris[1:50,   1:2]),
-  Study2 = cov(iris[51:100, 3:4]),
-  Study3 = cov(iris[101:150, c(1, 3)])
-)
-nu_vec <- c(Study1 = 49, Study2 = 49, Study3 = 49)
+sim <- function(vars, nu) {
+  W <- rWishart(1, nu, true_Sigma[vars, vars])[, , 1] / nu
+  dimnames(W) <- list(vars, vars)
+  W
+}
+S_list <- list(Study1 = sim(v[1:3], 150), Study2 = sim(v[2:5], 120))
+nu_vec <- c(Study1 = 150, Study2 = 120)
 
-fit_plugin <- fit_covcomb(S_list, nu = nu_vec, se_method = "plugin")
-
-# Directly observed pair (Study 1)
-fit_plugin$Sigma_hat[1, 2]
-fit_plugin$Sigma_se[1, 2]
-
-# Never jointly observed pair — factor model still estimates it, but plugin SE is NA
-fit_plugin$Sigma_hat[2, 3]
-fit_plugin$Sigma_se[2, 3]
+identifiability_report(S_list, n_factors = 1L)
 ```
 
-Plugin honestly returns `NA` for pairs that have no direct coverage. Use bootstrap for valid SEs on those entries.
+Study 1 is a triangle (three variables), so under one factor the never-observed pairs are identified:
+their values rest on the one-factor assumption rather than on direct observation.
 
 ---
 
-## Method 2: Bootstrap Standard Errors (Recommended)
+## Method 1: Plug-in standard errors
+
+$$
+\text{SE}(\hat{\Sigma}_{ij}) = \sqrt{\frac{\hat\Sigma_{ij}^2 + \hat\Sigma_{ii}\hat\Sigma_{jj}}{\sum_k \nu_k \,\mathbb{1}(i,j \in \mathcal{O}_k)}}
+$$
+
+This is the exact SE when every study observes every variable. With missing data the other studies add
+information through the imputation, so the exact SE is smaller and the plug-in is an upper bound (scales
+fixed). Pairs never observed together have no studies in the denominator and get `NA`, under every model.
+
+```{r plugin}
+fit_free <- fit_covcomb(S_list, nu_vec, n_factors = NULL, se_method = "plugin")
+round(fit_free$Sigma_hat, 3)
+round(fit_free$Sigma_se, 3)
+```
+
+Under the free model `V1~V4` and `V1~V5` are not identified: both estimate and SE are `NA`.
+
+---
+
+## Method 2: Exact (information) standard errors
+
+`se_method = "information"` inverts the expected information of the observed-data likelihood in the
+identified entries. With `scale_method = "estimate"` the scale factors are included, so their uncertainty
+enters the SEs. Free model only.
+
+```{r information}
+fit_info <- fit_covcomb(S_list, nu_vec, n_factors = NULL, se_method = "information")
+round(fit_info$Sigma_se, 3)
+
+# plug-in / information: >= 1 everywhere (here exactly 1 for V2 and V3, which every study observes)
+round(fit_free$Sigma_se / fit_info$Sigma_se, 3)
+```
+
+---
+
+## Method 3: Bootstrap standard errors
 
 Parametric bootstrap:
 
-1. Simulate B datasets from the fitted model: $\mathbf{W}_k^{(b)} \sim \text{Wishart}(\nu_k, \hat{\alpha}_k \hat{\Sigma})$
-2. Refit the model on each simulated dataset
-3. Compute SE as the empirical standard deviation: $\text{SE}(\hat{\Sigma}_{ij}) = \text{SD}_b(\hat{\Sigma}_{ij}^{(b)})$
+1. Simulate $\mathbf{W}_k^{(b)} \sim \text{Wishart}(\nu_k, \hat{\alpha}_k \hat{\Sigma}[\mathcal{O}_k,\mathcal{O}_k])$ for each study.
+2. Refit the same model to the simulated inputs.
+3. Report the standard deviation of the refitted estimates.
 
-Bootstrap **properly accounts for** sampling variance, EM imputation uncertainty, and non-normal distributions of estimates.
+It is the only method that gives SEs for never-observed entries that a **factor model** identifies.
+Those SEs are valid only if the factor model holds; they do not include the uncertainty of the choice of
+$k$ (`n_factors = "auto"` is not repeated in the replicates).
 
-### Example
-
-```{r bootstrap_example}
-set.seed(2025)
-
+```{r bootstrap}
 fit_boot <- fit_covcomb(
-  S_list, nu_vec,
-  se_method = "bootstrap",
+  S_list, nu_vec, n_factors = 1L, se_method = "bootstrap",
   control = list(bootstrap = list(B = 50, seed = 2025, progress = FALSE))
 )
+fit_boot$identifiability$status["V1", "V4"]
+round(c(estimate = fit_boot$Sigma_hat["V1", "V4"], se = fit_boot$Sigma_se["V1", "V4"],
+        truth = true_Sigma["V1", "V4"]), 3)
 
-Sigma_hat <- coef(fit_boot)
-Sigma_se  <- fit_boot$Sigma_se
-
-# Estimate and 95% CI for a never-jointly-observed pair
-Sigma_hat[2, 3]
-Sigma_se[2, 3]
-Sigma_hat[2, 3] + c(-1, 1) * 1.96 * Sigma_se[2, 3]
-
-# Simple Z-test
-z_stat  <- Sigma_hat[2, 3] / Sigma_se[2, 3]
-p_value <- 2 * pnorm(abs(z_stat), lower.tail = FALSE)
-z_stat
-p_value
+fit_boot$bootstrap[c("B", "successes", "failures", "not_converged")]
 ```
 
-### Bootstrap Diagnostics
+Replicates that do not converge within `max_iter` are kept (dropping them would select the sample) and
+counted in `not_converged`; if there are many, increase `control$max_iter`.
 
-```{r bootstrap_diagnostics}
-meta <- fit_boot$bootstrap
-meta[c("B", "successes", "failures")]
-```
+With $\nu_k$ smaller than the number of variables in a study, the replicates use the corresponding
+singular or non-integer Wishart distribution; for $\nu_k \le |\mathcal{O}_k| - 1$ with non-integer
+$\nu_k$ no Wishart distribution exists and the bootstrap stops with an error.
 
-A failure rate above 10% suggests convergence issues — consider increasing `max_iter` or `ridge`.
+**Where the factor model does not identify an entry, the bootstrap SE is `NA` as well.** Here a chain of
+pairs, where one factor does not identify `V1~V3`:
 
-### Configuration
-
-```{r bootstrap_config, eval=FALSE}
-fit_boot <- fit_covcomb(
-  S_list, nu_vec,
-  se_method = "bootstrap",
-  control = list(
-    bootstrap = list(
-      B        = 200,    # standard for publication
-      seed     = 2025,   # reproducibility
-      progress = TRUE    # show progress bar
-    )
-  )
-)
-```
-
-**Choosing B:**
-
-- B = 100: Quick check
-- B = 200: Standard (default, recommended)
-- B = 500: High precision for critical applications
-
----
-
-## Method 3: SEM Standard Errors (Experimental)
-
-Supplemented EM (Meng & Rubin, 1991) uses:
-
-$$
-\mathcal{I}_{\text{obs}} = \mathcal{I}_{\text{com}} - \mathcal{I}_{\text{com}} \mathbf{R} (\mathbf{I} - \mathbf{R})^{-1}
-$$
-
-where $\mathbf{R}$ is the EM rate matrix estimated via finite differences.
-
-### Configuration
-
-```{r sem_config, eval=FALSE}
-fit_sem <- fit_covcomb(
-  S_list, nu_vec,
-  se_method = "sem",
-  control = list(sem = list(h = 1e-6, ridge = 1e-8))
-)
-```
-
-### Validation Strategy
-
-Always validate SEM against bootstrap on a subset before trusting it:
-
-```{r sem_validation, eval=FALSE}
-fit_sem   <- fit_covcomb(S_list, nu_vec, se_method = "sem")
-fit_check <- fit_covcomb(S_list, nu_vec, se_method = "bootstrap",
-                         control = list(bootstrap = list(B = 100)))
-
-cor_check <- cor(
-  as.vector(fit_sem$Sigma_se),
-  as.vector(fit_check$Sigma_se),
-  use = "complete.obs"
-)
-cor_check  # Should be > 0.95
-```
-
-```{r sem_diagnostics, eval=FALSE}
-fit_sem$sem$condition_number  # Should be < 1e6
-fit_sem$sem$min_eigenvalue    # Should be > 0
+```{r chain}
+S_chain <- list(a = sim(v[1:2], 200), b = sim(v[2:3], 200))
+fit_chain <- fit_covcomb(S_chain, c(a = 200, b = 200), n_factors = 1L, se_method = "bootstrap",
+                         control = list(bootstrap = list(B = 20, seed = 1, progress = FALSE)))
+fit_chain$identifiability$status["V1", "V3"]
+fit_chain$Sigma_hat["V1", "V3"]
+fit_chain$Sigma_se["V1", "V3"]
 ```
 
 ---
 
-## Simulation: Comparing Methods
+## SEM (deprecated)
 
-```{r comparison_setup}
-set.seed(2025)
-p <- 8
-var_names <- paste0("Var", 1:p)
+`se_method = "sem"` (supplemented EM) is deprecated in favour of `information`: it warns, and it stops
+when some pair is never observed together, where it was badly wrong. It will be removed in a later
+release.
 
-true_Sigma <- diag(p)
-true_Sigma[1:4, 1:4] <- 0.6
-true_Sigma[5:8, 5:8] <- 0.5
-diag(true_Sigma) <- 1
-dimnames(true_Sigma) <- list(var_names, var_names)
+---
 
-nu_vec2 <- c(Study1 = 100, Study2 = 120, Study3 = 90)
+## Runtime
 
-S1 <- rWishart(1, nu_vec2[1], true_Sigma[1:6, 1:6])[,,1] / nu_vec2[1]
-dimnames(S1) <- list(var_names[1:6], var_names[1:6])
-
-S2 <- rWishart(1, nu_vec2[2], true_Sigma[3:8, 3:8])[,,1] / nu_vec2[2]
-dimnames(S2) <- list(var_names[3:8], var_names[3:8])
-
-S3 <- rWishart(1, nu_vec2[3], true_Sigma[c(1,2,5,6,7,8), c(1,2,5,6,7,8)])[,,1] / nu_vec2[3]
-dimnames(S3) <- list(var_names[c(1,2,5,6,7,8)], var_names[c(1,2,5,6,7,8)])
-
-S_list2 <- list(Study1 = S1, Study2 = S2, Study3 = S3)
-```
-
-### Runtime
-
-```{r runtime_comparison}
-time_none <- system.time(
-  fit_none   <- fit_covcomb(S_list2, nu_vec2, se_method = "none")
-)
-
-time_plugin <- system.time(
-  fit_plugin2 <- fit_covcomb(S_list2, nu_vec2, se_method = "plugin")
-)
-
-time_boot <- system.time(
-  fit_boot2 <- fit_covcomb(S_list2, nu_vec2, se_method = "bootstrap",
-                           control = list(bootstrap = list(B = 50, progress = FALSE)))
-)
-
+```{r runtime}
+time_of <- function(m, ...) system.time(fit_covcomb(S_list, nu_vec, se_method = m, ...))["elapsed"]
 data.frame(
-  Method    = c("none", "plugin", "bootstrap (B=50)"),
-  Seconds   = round(c(time_none["elapsed"], time_plugin["elapsed"], time_boot["elapsed"]), 2)
+  method  = c("none", "plugin", "information", "bootstrap (B = 50, k = 1)"),
+  seconds = round(c(time_of("none", n_factors = NULL), time_of("plugin", n_factors = NULL),
+                    time_of("information", n_factors = NULL),
+                    time_of("bootstrap", n_factors = 1L,
+                            control = list(bootstrap = list(B = 50, progress = FALSE)))), 2)
 )
-```
-
-Note: B = 50 is used here for speed; use B = 200 for production.
-
----
-
-## Practical Recommendations
-
-### For Publication
-
-Use `bootstrap` for hypothesis tests, confidence intervals, or any formal inference — especially when entries rely on imputation through the factor model.
-
-```{r publication_example, eval=FALSE}
-fit_pub <- fit_covcomb(
-  S_list, nu_vec,
-  se_method = "bootstrap",
-  control = list(
-    max_iter  = 1000,
-    bootstrap = list(B = 200, seed = 12345, progress = TRUE)
-  )
-)
-```
-
-### For Exploration
-
-Use `plugin` for quick diagnostics — it is instant and identifies which entries have high uncertainty.
-
-```{r exploration_example, eval=FALSE}
-fit_diag <- fit_covcomb(S_list, nu_vec, se_method = "plugin")
-
-rel_se <- fit_diag$Sigma_se / abs(coef(fit_diag))
-which(rel_se > 0.5, arr.ind = TRUE)
 ```
 
 ---
 
 ## Summary
 
-| Scenario | Method | Configuration |
-|----------|--------|---------------|
-| Publication (small p) | bootstrap | B = 200, seed for reproducibility |
-| Publication (large p) | bootstrap or sem | B = 100–200; validate SEM first |
-| Exploration | plugin | Default settings |
-| Model selection | none or plugin | Compare relative log-likelihoods |
-| Never-observed pairs | bootstrap | Only method providing valid SEs |
+| Situation | Method |
+|-----------|--------|
+| Free model, scales fixed | `information` (exact) or `plugin` (upper bound, instant) |
+| Free model, `scale_method = "estimate"` | `information` |
+| Factor model, observed entries | `plugin` (upper bound) or `bootstrap` |
+| Factor model, never-observed but identified entries | `bootstrap`; valid only under the factor model |
+| Entries the design does not identify | none: every method returns `NA` |
 
-**Golden Rules:**
-
-1. Never publish with plugin SEs — anti-conservative for imputed entries
-2. Bootstrap is almost always correct — worth the wait for formal inference
-3. SEM requires validation — always check diagnostics and compare to bootstrap
-4. Plugin NAs are informative under the free model — but factor-model fits fill them in
-5. Use B = 200 as the standard bootstrap size; B = 500 for critical applications
+The SEs assume the stated $\nu_k$. For inputs whose effective degrees of freedom are uncertain (for
+example genomic relationship matrices), the SEs are only as good as $\nu_k$; report how results change
+with it.
 
 ---
 
 ## References
 
-- Meng, X.-L., & Rubin, D. B. (1991). Using EM to obtain asymptotic variance-covariance matrices: The SEM algorithm. *Journal of the American Statistical Association*, 86(416), 899–909.
-- McLachlan, G. J., & Krishnan, T. (2008). *The EM Algorithm and Extensions* (2nd ed.). Wiley.
+- Anderson, T. W. (2003). *An Introduction to Multivariate Statistical Analysis* (3rd ed.). Wiley.
 - Efron, B., & Tibshirani, R. J. (1994). *An Introduction to the Bootstrap*. Chapman & Hall/CRC.
+- McLachlan, G. J., & Krishnan, T. (2008). *The EM Algorithm and Extensions* (2nd ed.). Wiley.
 
 ---
 
 ## See Also
 
 - `vignette("CovCombR-vignette")` — Package introduction
-- `vignette("advanced-configuration")` — Scale parameters and control options
-- `vignette("study-design-guide")` — Designing studies for valid inference
-- `?fit_covcomb` — Complete function reference
+- `vignette("study-design-guide")` — Designing studies whose missing pairs are identified
+- `?fit_covcomb`, `?identifiability_report`

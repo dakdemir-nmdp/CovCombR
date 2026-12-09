@@ -3,3 +3,9 @@
 ^doc$
 ^Meta$
 ^\.claude$
+^vignettes/PowerAnalysis\.Rmd$
+^\.github$
+^\.git$
+^LICENSE\.md$
+^_pkgdown\.yml$
+^data-raw$

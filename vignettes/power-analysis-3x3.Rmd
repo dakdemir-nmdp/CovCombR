@@ -97,10 +97,9 @@ The 10 unique pairs and where each is directly observed:
 
 Every pair is directly observed in at least one study, so the full 5×5 Σ is
 identified **under the unconstrained free-Σ model** — this vignette therefore
-fits with `n_factors = NULL` throughout. (Since CovCombR 1.6, the package
-default `n_factors = "auto"` would also select the free model here, because
-auto-selection only turns to a factor model when the free model is not
-identified or when a lower-dimensional structure fits the data better by BIC.)
+fits with `n_factors = NULL` throughout. (The package default `n_factors = "auto"` chooses between factor models and the
+free model by BIC; it is not used here, so that every fit estimates the same
+model.)
 However, 8 of the 10 pairs come from only a single study, meaning each of
 those pairs has limited direct evidence. `CovCombR` leverages the overlapping
 structure across studies to produce a globally consistent and more precise
@@ -112,7 +111,8 @@ estimate.
    incomplete design?
 2. **Efficiency**: Does combining studies via EM reduce variance compared to the
    naive single-study estimator?
-3. **Coverage**: Do bootstrap confidence intervals achieve nominal 95% coverage?
+3. **Coverage**: Do 95% intervals from the exact (information), plug-in and
+   bootstrap standard errors achieve nominal coverage?
 4. **Power**: What sample size per study is needed to detect non-zero covariances
    for pairs seen in only one study?
 
@@ -222,7 +222,8 @@ naive_estimate_pair <- function(S_list, nu_vec, var_i, var_j) {
 #'
 #' @param true_Sigma True 5x5 covariance matrix
 #' @param nu_per_study Degrees of freedom (same for all three studies)
-#' @param se_method "bootstrap" or "plugin"
+#' @param se_method "bootstrap" or "plugin" (the information and plug-in SEs are
+#'   computed in every case; the bootstrap only when se_method = "bootstrap")
 #' @param target_pair Character vector of length 2: which pair to focus on
 #' @param M Number of Monte Carlo replicates
 #' @param B Bootstrap replicates per fit (used only when se_method="bootstrap")
@@ -261,40 +262,51 @@ simulate_one_scenario <- function(true_Sigma, nu_per_study,
         nu        = nu_vec,
         n_factors = NULL,   # full pairwise coverage: free model is identified
         se_method = se_method,
-        control   = list(max_iter = 500, tol = 1e-7, ridge = 1e-8,
+        control   = list(max_iter = 5000, tol = 1e-7,
                          bootstrap = bstrap_ctrl)
       ),
       error = function(e) NULL
     )
 
-    if (is.null(fit) || !isTRUE(fit$convergence$converged)) {
+    if (is.null(fit)) {
       out[[m]] <- data.frame(
         converged = FALSE, em_est = NA_real_, naive_est = naive_est,
         se_em = NA_real_, z_em = NA_real_, reject_em = NA,
-        covered_em = NA, covered_naive = NA
+        covered_em = NA, covered_naive = NA, se_info = NA_real_, se_plugin = NA_real_,
+        reject_info = NA, covered_info = NA, covered_plugin = NA
       )
       next
     }
 
     em_est <- fit$Sigma_hat[vi, vj]
     se_em  <- if (!is.null(fit$Sigma_se)) fit$Sigma_se[vi, vj] else NA_real_
+    # Exact (information) and plug-in SEs at the same estimate
+    fit_i  <- CovCombR::fit_covcomb(S_list, nu_vec, n_factors = NULL, se_method = "information",
+                                    control = list(max_iter = 5000, tol = 1e-7))
+    se_info   <- fit_i$Sigma_se[vi, vj]
+    se_plugin <- CovCombR::fit_covcomb(S_list, nu_vec, n_factors = NULL, se_method = "plugin",
+                                       control = list(max_iter = 5000, tol = 1e-7))$Sigma_se[vi, vj]
+    cover <- function(se) if (!is.na(se) && se > 0) abs(em_est - sigma_ij_true) < 1.96 * se else NA
 
     z_em       <- if (!is.na(se_em) && se_em > 0) em_est / se_em else NA_real_
     reject_em  <- if (!is.na(z_em)) abs(z_em) > 1.96 else NA
 
     # 95% CI coverage (requires finite SE)
-    covered_em    <- if (!is.na(se_em) && se_em > 0)
-      abs(em_est - sigma_ij_true) < 1.96 * se_em else NA
+    covered_em    <- cover(se_em)
     # Naive coverage uses plugin variance formula: Var(S_ij) = (sig_ii*sig_jj + sig_ij^2)/nu
     se_naive <- sqrt((true_Sigma[vi, vi] * true_Sigma[vj, vj] +
                         true_Sigma[vi, vj]^2) / nu_per_study)
     covered_naive <- abs(naive_est - sigma_ij_true) < 1.96 * se_naive
 
     out[[m]] <- data.frame(
-      converged = TRUE, em_est = em_est, naive_est = naive_est,
+      converged = isTRUE(fit$convergence$converged), em_est = em_est, naive_est = naive_est,
       se_em = se_em, z_em = z_em, reject_em = as.numeric(reject_em),
       covered_em = as.numeric(covered_em),
-      covered_naive = as.numeric(covered_naive)
+      covered_naive = as.numeric(covered_naive),
+      se_info = se_info, se_plugin = se_plugin,
+      reject_info = as.numeric(abs(em_est / se_info) > 1.96),
+      covered_info = as.numeric(cover(se_info)),
+      covered_plugin = as.numeric(cover(se_plugin))
     )
   }
 
@@ -313,11 +325,11 @@ simulate_one_scenario <- function(true_Sigma, nu_per_study,
 
 We vary:
 
-- **Target pair**: (V1, V4) — observed only in Study 3 (adjacent, ρ = 0.5)
-  and (V1, V5) — observed only in Study 3 (lag-2, ρ = 0.25)
+- **Target pair**: (V1, V4) and (V1, V5), both observed only in Study 3 and both
+  long-range pairs with true covariance ρ_far = 0.10
 - **Sample size per study**: ν ∈ {30, 50, 80, 120}
-- **SE method**: bootstrap (required for valid coverage; plugin underestimates
-  uncertainty when EM borrows information across studies)
+- **SE method**: exact (information), plug-in and bootstrap, all at the same estimate.
+  With fixed scales the plug-in SE is an upper bound on the exact one.
 
 Fixed: ρ_adj = 0.5, ρ_lag2 = 0.25, ρ_far = 0.10, M = 200 Monte Carlo replicates,
 B = 100 bootstrap replicates per fit.
@@ -343,78 +355,51 @@ design %>%
 nrow(design)  # total scenarios (M=200 reps, B=100 bootstrap each)
 ```
 
-## Run Simulation
+## Precomputed Results
 
-```{r run_simulation, eval = FALSE}
-# Not evaluated during vignette build (takes ~20–30 min).
-# Set eval=TRUE and run locally to regenerate results.
-M <- 200; B <- 100; seed <- 2025
-results_raw <- vector("list", nrow(design))
-
-for (i in seq_len(nrow(design))) {
-  sc <- design[i, ]
-  message(sprintf("Scenario %d/%d: nu=%d, pair=%s",
-                  i, nrow(design), sc$nu, sc$pair_label))
-  results_raw[[i]] <- simulate_one_scenario(
-    true_Sigma  = true_Sigma,
-    nu_per_study = sc$nu,
-    se_method   = sc$se_method,
-    target_pair = sc$target_pair[[1]],
-    M = M, B = B, seed = seed + i * 100000L
-  ) %>% mutate(pair_label = sc$pair_label, sigma_true_design = sc$sigma_true)
-}
-
-results_all <- bind_rows(results_raw)
-saveRDS(results_all, "power_sim_results.rds")
-```
-
-## Load / Generate Results
+The simulation is run once by `precompute-power-3x3.R` (in the package's `vignettes/` folder) and loaded
+here; rerun it after changing the package or the design. For each of the 8 scenarios: M = 200 Monte
+Carlo replicates for the estimates and the exact and plug-in SEs, and bootstrap SEs (B = 50) for the
+first 50 of those replicates, because the bootstrap is slow at small $\nu$ (some replicates need
+thousands of EM iterations).
 
 ```{r load_results}
-# Run a condensed version inline (M=80, B=60) for the vignette.
-# Increase M and B for publication-quality results.
-set.seed(2025)
+pre <- readRDS("power-analysis-3x3-results.rds")
+results_all  <- pre$results
+results_boot <- pre$results_boot
+null_results <- pre$null_results
+null_boot    <- pre$null_boot
+pre$info   # package version, date, M, M_boot, B
 
-M_vignette <- 80
-B_vignette <- 60
-
-results_list <- vector("list", nrow(design))
-
-for (i in seq_len(nrow(design))) {
-  sc <- design[i, ]
-  results_list[[i]] <- simulate_one_scenario(
-    true_Sigma   = true_Sigma,
-    nu_per_study = sc$nu,
-    se_method    = sc$se_method,
-    target_pair  = sc$target_pair[[1]],
-    M = M_vignette, B = B_vignette, seed = 2025 + i * 100000L
-  ) %>%
-    mutate(
-      pair_label        = sc$pair_label,
-      sigma_true_design = sc$sigma_true
-    )
-}
-
-results_all <- bind_rows(results_list)
-
-# Summarise per scenario
+# Fits that did not converge within max_iter are kept (dropping them would select
+# the sample); their number is reported.
 summary_tbl <- results_all %>%
-  filter(converged) %>%
   group_by(nu, pair_label, sigma_true_design) %>%
   summarise(
-    n_reps       = n(),
-    mean_em      = mean(em_est,     na.rm = TRUE),
-    mean_naive   = mean(naive_est,  na.rm = TRUE),
-    bias_em      = mean(em_est    - sigma_ij_true, na.rm = TRUE),
-    bias_naive   = mean(naive_est  - sigma_ij_true, na.rm = TRUE),
-    sd_em        = sd(em_est,      na.rm = TRUE),
-    sd_naive     = sd(naive_est,   na.rm = TRUE),
-    mean_se_em   = mean(se_em,     na.rm = TRUE),
-    power_em     = mean(reject_em, na.rm = TRUE),
-    coverage_em  = mean(covered_em,    na.rm = TRUE),
-    coverage_naive = mean(covered_naive, na.rm = TRUE),
+    n_reps         = n(),
+    not_converged  = sum(!converged),
+    mean_em        = mean(em_est,     na.rm = TRUE),
+    mean_naive     = mean(naive_est,  na.rm = TRUE),
+    bias_em        = mean(em_est    - sigma_ij_true, na.rm = TRUE),
+    bias_naive     = mean(naive_est  - sigma_ij_true, na.rm = TRUE),
+    sd_em          = sd(em_est,      na.rm = TRUE),
+    sd_naive       = sd(naive_est,   na.rm = TRUE),
+    mean_se_info   = mean(se_info,   na.rm = TRUE),
+    mean_se_plugin = mean(se_plugin, na.rm = TRUE),
+    power_info     = mean(reject_info, na.rm = TRUE),
+    coverage_info  = mean(covered_info,   na.rm = TRUE),
+    coverage_plugin= mean(covered_plugin, na.rm = TRUE),
+    coverage_naive = mean(covered_naive,  na.rm = TRUE),
     .groups = "drop"
   ) %>%
+  left_join(
+    results_boot %>%
+      group_by(nu, pair_label) %>%
+      summarise(n_boot = n(), boot_not_converged = sum(!converged),
+                mean_se_em = mean(se_em, na.rm = TRUE),
+                power_em = mean(reject_em, na.rm = TRUE),
+                coverage_em = mean(covered_em, na.rm = TRUE), .groups = "drop"),
+    by = c("nu", "pair_label")) %>%
   arrange(pair_label, nu)
 
 summary_tbl
@@ -472,15 +457,15 @@ summary_tbl %>%
   theme(legend.position = "bottom", plot.title = element_text(face = "bold"))
 ```
 
-**Key finding**: The EM estimator has equal or lower variance than the naive
-single-study estimator. The EM imposes a globally consistent positive-definite
-structure, which regularises the estimate and borrows information from the other
-pairs observed in the same studies.
+**Key finding**: For these two pairs the EM and naive standard deviations agree
+within Monte Carlo error (200 replicates; the standard deviation of a standard
+deviation is about 5% of it). The exact SEs (summary table) show how much the
+other studies add for these pairs: a few percent (exact vs. plug-in SE).
 
 ## Power Curves
 
 ```{r power_curves, fig.width = 9, fig.height = 5}
-ggplot(summary_tbl, aes(x = nu, y = power_em, color = pair_label, group = pair_label)) +
+ggplot(summary_tbl, aes(x = nu, y = power_info, color = pair_label, group = pair_label)) +
   geom_line(linewidth = 1) +
   geom_point(size = 3) +
   geom_hline(yintercept = 0.05, linetype = "dashed", color = "red",   alpha = 0.7) +
@@ -488,13 +473,13 @@ ggplot(summary_tbl, aes(x = nu, y = power_em, color = pair_label, group = pair_l
   scale_color_brewer(palette = "Set1", name = "Target pair") +
   scale_x_continuous(breaks = c(30, 50, 80, 120)) +
   labs(
-    title    = "Power to Detect Non-Zero Covariance (Bootstrap SE, α = 0.05)",
+    title    = "Power to Detect Non-Zero Covariance (exact SE, α = 0.05)",
     subtitle = "Target pairs observed in only one of the three studies",
     x = "Degrees of freedom per study (ν)",
     y = "Power (P[reject H₀ | true σ_ij ≠ 0])",
     caption = paste(
       "Red dashed: α = 0.05 reference | Blue dashed: 80% power target.",
-      "Bootstrap SE with B =", B_vignette, "replicates."
+      "Wald test with the exact (information) SE;", pre$info$M, "replicates per point."
     )
   ) +
   theme_minimal(base_size = 12) +
@@ -502,47 +487,33 @@ ggplot(summary_tbl, aes(x = nu, y = power_em, color = pair_label, group = pair_l
         plot.caption = element_text(hjust = 0, size = 9))
 ```
 
-**Interpretation**:
-
-- **V1-V4** (ρ = 0.5, adjacent pair): high power even at ν = 30; 80% power
-  is achieved at approximately ν ≈ 30–50.
-- **V1-V5** (ρ = 0.25, lag-2 pair): smaller effect requires larger ν; 80% power
-  near ν ≈ 80–120.
-- Power increases smoothly with ν in both cases, confirming that the EM estimator
-  is consistent and well-calibrated.
+**Interpretation**: both target covariances are 0.10, a small effect. Power
+increases with ν but stays far below 80% over the range simulated (see the
+summary table); detecting a covariance of this size from one study's data needs
+several hundred degrees of freedom. The null check below shows the test holds its
+level.
 
 ## Type I Error (Null Scenario)
 
 ```{r type_I}
-# Run a small null check: rho_adj=0, rho_lag2=0, rho_far=0 (Sigma = I)
-# so all true covariances are 0. Rejection rate should be ≈ 0.05.
-set.seed(9999)
-Sigma_null <- diag(5)
-dimnames(Sigma_null) <- list(paste0("V", 1:5), paste0("V", 1:5))
-
-null_results <- simulate_one_scenario(
-  true_Sigma   = Sigma_null,
-  nu_per_study = 80,
-  se_method    = "bootstrap",
-  target_pair  = c("V1", "V4"),
-  M  = 80,
-  B  = 60,
-  seed = 9999
-)
-
-type_I <- mean(null_results$reject_em, na.rm = TRUE)
-type_I  # nominal level is 0.05
+# Null check (precomputed): Sigma = I, so all true covariances are 0 and the
+# rejection rate should be about 0.05 (nu = 80 per study, pair V1-V4).
+c(information = mean(null_results$reject_info, na.rm = TRUE), replicates = nrow(null_results),
+  bootstrap   = mean(null_boot$reject_em,      na.rm = TRUE), replicates_boot = nrow(null_boot))
 ```
 
 ## Coverage
 
 ```{r coverage_plot, fig.width = 9, fig.height = 5}
 summary_tbl %>%
-  select(nu, pair_label, coverage_em, coverage_naive) %>%
-  pivot_longer(c(coverage_em, coverage_naive), names_to = "method", values_to = "coverage") %>%
+  select(nu, pair_label, coverage_em, coverage_info, coverage_plugin, coverage_naive) %>%
+  pivot_longer(c(coverage_em, coverage_info, coverage_plugin, coverage_naive),
+               names_to = "method", values_to = "coverage") %>%
   mutate(method = recode(method,
-    coverage_em    = "CovCombR EM (bootstrap CI)",
-    coverage_naive = "Single-study naive (plugin CI)"
+    coverage_em     = "CovCombR, bootstrap SE",
+    coverage_info   = "CovCombR, exact (information) SE",
+    coverage_plugin = "CovCombR, plug-in SE (upper bound)",
+    coverage_naive  = "Single-study naive"
   )) %>%
   ggplot(aes(x = factor(nu), y = coverage, color = method, group = method)) +
   geom_line(linewidth = 1) +
@@ -553,7 +524,7 @@ summary_tbl %>%
   scale_y_continuous(limits = c(0.7, 1.0), breaks = seq(0.7, 1.0, 0.05)) +
   labs(
     title    = "95% Confidence Interval Coverage",
-    subtitle = "Bootstrap CI for EM estimator vs. normal approximation for naive estimator",
+    subtitle = "Normal-approximation intervals with each SE",
     x = "Degrees of freedom per study (ν)",
     y = "Coverage probability",
     caption = "Red dashed line: nominal 95% coverage"
@@ -563,10 +534,9 @@ summary_tbl %>%
         plot.caption = element_text(hjust = 0, size = 9))
 ```
 
-**Key finding**: Bootstrap confidence intervals from the EM estimator achieve
-coverage close to the nominal 95% level. The naive plugin CI may under- or
-over-cover depending on how much the EM regularises relative to the single-study
-variance.
+**Reading the plot**: the exact (information) and bootstrap SEs should give coverage near 95%; the
+plug-in SE is an upper bound, so its intervals should cover at least as often (over-cover) where other
+studies add information about the pair. The numbers are in the summary table below.
 
 ## Summary Table
 
@@ -580,9 +550,15 @@ summary_tbl %>%
     `Bias (naive)` = round(bias_naive, 4),
     `SD (EM)` = round(sd_em, 4),
     `SD (naive)` = round(sd_naive, 4),
-    `Mean SE (EM bootstrap)` = round(mean_se_em, 4),
-    `Power (EM)` = round(power_em, 3),
-    `Coverage (EM)` = round(coverage_em, 3)
+    `Mean SE (bootstrap)` = round(mean_se_em, 4),
+    `Mean SE (exact)` = round(mean_se_info, 4),
+    `Mean SE (plug-in)` = round(mean_se_plugin, 4),
+    `Power (bootstrap)` = round(power_em, 3),
+    `Power (exact)` = round(power_info, 3),
+    `Coverage (bootstrap)` = round(coverage_em, 3),
+    `Coverage (exact)` = round(coverage_info, 3),
+    `Coverage (plug-in)` = round(coverage_plugin, 3),
+    `Not converged` = not_converged
   ) %>%
   knitr::kable(caption = "Simulation summary: EM vs. naive single-study estimator")
 ```
@@ -608,39 +584,32 @@ ensuring full identifiability.
 ### 2. EM Combines Information Across Studies
 
 When a pair is observed in only one study, the EM still uses information from
-the other studies indirectly: the shared variables impose a consistency constraint
-(positive definiteness and the global Σ structure), which can reduce the
-Monte Carlo variance of the estimate.
+the other studies through the shared variables. How much it gains depends on the
+design and on Σ; the ratio of the exact to the plug-in SE measures it (here a few
+percent).
 
-### 3. Bootstrap Standard Errors Are Required for Correct Coverage
+### 3. Standard Errors
 
-Plugin standard errors (Louis' formula) assume the observed-data information
-matrix can be evaluated for every parameter. For pairs seen in only one study,
-the EM borrows strength through the global model, and the plugin SE underestimates
-the true uncertainty. Bootstrap SEs that resample the full Wishart design correctly
-capture both sampling variance and EM regularisation uncertainty.
+The plug-in SE uses the complete-data Wishart variance with the degrees of freedom of the studies
+observing the pair. With fixed scales it is an upper bound on the exact SE: other studies add
+information through the imputation, which it ignores, so its intervals are conservative.
+`se_method = "information"` gives the exact (expected-information) SE at no extra cost; the bootstrap
+estimates the same quantity by simulation.
 
-### 4. Sample Size Guidelines
+### 4. Sample Size
 
-| Target effect (ρ) | ν per study for 80% power |
-|-------------------|--------------------------|
-| ≥ 0.50 (large)    | ≈ 30–50                  |
-| ≈ 0.25 (moderate) | ≈ 80–120                 |
-| < 0.15 (small)    | > 150 (extrapolation)    |
-
-These figures apply to the 3-study, 5-variable design used here. Different
-designs (more or fewer studies, larger p, different overlap structure) will
-yield different power curves.
+This simulation covers one effect size (covariance 0.10) in one design. For
+planning, rerun `precompute-power-3x3.R` with your design, target pairs and
+effect sizes; the exact (information) SE makes this cheap, since no bootstrap is
+needed.
 
 ## Practical Recommendations
 
-1. **Verify identifiability first**: check that every variable pair you want to
-   estimate is jointly observed in at least one study.
-2. **Use `check_graph_connectivity()`** from `CovCombR` to confirm the study
-   design is connected.
-3. **Always use `se_method = "bootstrap"`** for pairs with limited direct
-   evidence — the plugin SE is too optimistic in those cases.
-4. **Plan sample sizes** using simulations tailored to your specific design and
+1. **Verify identifiability first**: `identifiability_report(S_list, n_factors = NULL)`
+   lists the pairs never observed together and whether the design is connected.
+2. **Use `se_method = "information"`** (exact) for the free model; the plug-in SE is a conservative
+   upper bound, and the bootstrap a slower alternative.
+3. **Plan sample sizes** using simulations tailored to your specific design and
    target effect sizes.
 
 ---
@@ -658,6 +627,4 @@ sessionInfo()
 - Dempster, A.P., Laird, N.M., & Rubin, D.B. (1977). Maximum likelihood from
   incomplete data via the EM algorithm. *Journal of the Royal Statistical Society:
   Series B*, 39(1), 1–22.
-- Meng, X.-L., & Rubin, D.B. (1991). Using EM to obtain asymptotic
-  variance-covariance matrices: the SEM algorithm. *Journal of the American
-  Statistical Association*, 86(416), 899–909.
+

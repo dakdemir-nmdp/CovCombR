@@ -4,53 +4,46 @@
 \alias{compare_models}
 \title{Compare two fitted covcomb models}
 \usage{
-compare_models(fit1, fit2)
+compare_models(fit1, fit2, criterion = c("BIC", "AIC"))
 }
 \arguments{
 \item{fit1}{First fitted object of class "covcomb"}
 
-\item{fit2}{Second fitted object of class "covcomb"}
+\item{fit2}{Second fitted object of class "covcomb", fitted to the same data and \code{nu}}
+
+\item{criterion}{\code{"BIC"} (default) or \code{"AIC"}; decides \code{favored_model}}
 }
 \value{
 A list with components:
   \item{log_likelihood_diff}{Log-likelihood difference (fit1 - fit2)}
-  \item{favored_model}{Which model is favored ("Model 1" or "Model 2")}
-  \item{strength}{Strength of evidence ("Very strong", "Strong", "Moderate", "Weak")}
+  \item{criterion, ic1, ic2}{The criterion and its values (lower is better)}
+  \item{favored_model}{The model with the lower criterion ("Model 1" or "Model 2")}
+  \item{strength}{From the criterion difference: > 10 "Very strong", 6 to 10
+    "Strong", 2 to 6 "Moderate", otherwise "Weak" (Kass and Raftery, 1995, for BIC)}
   \item{chi_square_stat}{LRT statistic 2*(ll_larger - ll_smaller); always non-negative}
-  \item{df}{Degrees of freedom: difference in number of free parameters between
-    the two models (NA if models have the same dimension or if scale_method is
-    not stored in both fits)}
-  \item{p_value}{p-value from chi-square test (NA if df is NA or models are
-    not nested)}
+  \item{df}{Difference in identified parameters (\code{fit$n_params}); NA if equal}
+  \item{p_value}{Chi-square p-value, only for nested pairs where the chi-square
+    reference holds (see Details); NA otherwise}
 }
 \description{
 Compare two fitted covcomb models
 }
 \details{
-This function compares two models via the log-likelihood ratio test (LRT).
-The LRT statistic \eqn{2(\ell_{\text{larger}} - \ell_{\text{smaller}})} is
-always non-negative and follows an asymptotic chi-square distribution with
-degrees of freedom equal to the difference in number of free parameters,
-provided the models are nested.
+The raw log-likelihood always favours the larger of two nested models, so the
+favoured model is chosen by the information criterion.
 
-\strong{Degrees of freedom:} Free parameters are \eqn{p(p+1)/2} for
-\eqn{\boldsymbol{\Sigma}} plus \eqn{K-1} for alpha when
-\code{scale_method = "estimate"}.
-
-Interpretation guidelines (based on log-likelihood differences):
-\itemize{
-  \item |diff| > 10: Very strong evidence
-  \item 5 < |diff| <= 10: Strong evidence
-  \item 2 < |diff| <= 5: Moderate evidence
-  \item |diff| <= 2: Weak evidence
-}
+A p-value is given for (a) a factor model against the free model with the same
+scale method and (b) the same covariance model with \code{scale_method = "none"}
+against \code{"estimate"}. Degrees of freedom are the difference in identified
+dimension, which is smaller than the difference in counted parameters when some
+pairs are never observed. Between factor models with different k the
+likelihood-ratio statistic is not chi-square when the smaller model is true (the
+extra loadings are not identified under it), so no p-value is given.
 }
 \examples{
 \dontrun{
-fit1 <- fit_covcomb(S_list, nu_vec, scale_method = "none")
-fit2 <- fit_covcomb(S_list, nu_vec, scale_method = "estimate")
-comparison <- compare_models(fit1, fit2)
-# chi_square_stat is always >= 0; use p_value for hypothesis testing
-print(comparison)
+fit1 <- fit_covcomb(S_list, nu_vec, n_factors = 1)
+fit2 <- fit_covcomb(S_list, nu_vec, n_factors = "free")
+compare_models(fit1, fit2)
 }
 }
