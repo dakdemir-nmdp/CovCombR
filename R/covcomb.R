@@ -57,7 +57,7 @@ print.covcomb <- function(x, ...) {
   if (!is.null(x$Sigma_se)) {
     cat(sprintf("  Mean SE: %.4f\n", mean(x$Sigma_se, na.rm = TRUE)))
   }
-  if (x$S_hat_scale != 1) {
+  if (abs(x$S_hat_scale - 1) > 1e-10) {
     cat(sprintf("\nS_hat (rescaled): %d x %d\n", nrow(x$S_hat), ncol(x$S_hat)))
     cat(sprintf("  S_hat_scale: %.4f\n", x$S_hat_scale))
     cat(sprintf("  Mean diagonal: %.4f\n", mean(diag(x$S_hat))))
