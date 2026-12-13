@@ -45,14 +45,12 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
 
   B <- bootstrap_ctrl$B
   if (is.null(B)) B <- 200
-  if (!is.numeric(B) || length(B) != 1L || is.na(B) || B < 1) {
-    stop("bootstrap_ctrl$B must be a positive integer.", call. = FALSE)
-  }
-  B <- as.integer(round(B))
+  B <- .positive_integer(B, "bootstrap_ctrl$B")
+  if (B < 2L) stop("Bootstrap standard errors require at least two replicates.", call. = FALSE)
 
   seed <- bootstrap_ctrl$seed
   if (!is.null(seed)) {
-    if (!is.numeric(seed) || length(seed) != 1L || is.na(seed)) {
+    if (!is.numeric(seed) || length(seed) != 1L || !is.finite(seed)) {
       stop("bootstrap_ctrl$seed must be a single numeric value.", call. = FALSE)
     }
   }
@@ -210,8 +208,9 @@ compute_se_bootstrap <- function(S_list, nu, scale_method = "none",
     if (show_progress) utils::setTxtProgressBar(pb, b)
   }
 
-  if (successes == 0L) {
-    stop("All bootstrap replicates failed; cannot compute standard errors.", call. = FALSE)
+  if (successes < 2L) {
+    stop("Fewer than two bootstrap replicates succeeded; cannot compute standard errors.",
+         call. = FALSE)
   }
 
   sigma_samples <- sigma_samples[seq_len(successes)]
@@ -608,7 +607,7 @@ compute_complete_data_info <- function(theta_hat, internal_data, ridge = 1e-8) {
 #' Compute Q Function
 #'
 #' Computes the Q function Q(theta | theta_ref) = E[complete log-lik | obs, theta_ref]
-#' This is the expected complete-data log-likelihood.
+#' The expression omits terms constant in \code{theta}.
 #'
 #' @param theta Parameters at which to evaluate Q
 #' @param theta_ref Reference parameters for taking expectation
@@ -622,45 +621,16 @@ compute_Q_function <- function(theta, theta_ref, internal_data, ridge = 1e-8) {
   # Convert theta to Sigma
   Sigma <- logchol_to_sigma(theta)
   Sigma_ref <- logchol_to_sigma(theta_ref)
-  p <- nrow(Sigma)
+  Sigma_inv <- .safe_chol_inverse(Sigma, ridge = ridge)
+  log_det_Sigma <- as.numeric(determinant(Sigma, logarithm = TRUE)$modulus)
 
-  # Compute E-step expectations using Sigma_ref
+  # Only the terms involving Sigma are needed for the Hessian. In particular,
+  # log|W| is constant in Sigma and is undefined for singular scatter.
   Q_val <- 0
-
-  for (s in internal_data$samples) {
-    O_k <- s$O_k
-    M_k <- s$M_k
-    W_k <- s$W_k
-    nu_k <- s$nu
-    alpha_k <- s$alpha_k
-    pk <- length(O_k)
-
-    # Compute conditional expectation of full W given observed W_OO
-    # using Sigma_ref for the E-step
-    W_tilde <- .e_step_k(Sigma_ref, s, ridge)
-
-    # Evaluate complete-data log-likelihood at theta (Sigma)
-    # using E[W | obs, Sigma_ref] = W_tilde
-    Sigma_inv <- .safe_chol_inverse(Sigma, ridge = ridge)
-
-    log_det_Sigma <- determinant(Sigma, logarithm = TRUE)$modulus
-    tr_term <- sum(diag(Sigma_inv %*% W_tilde))
-
-    # Complete-data log-likelihood (ignoring constants not depending on Sigma)
-    # l_c = (nu - p - 1)/2 * log|W| - nu*p/2 * log(alpha) - nu/2 * log|Sigma|
-    #       - 1/(2*alpha) * tr(Sigma^{-1} W)
-    # Taking expectation over W given obs:
-    # Q = (nu - p - 1)/2 * E[log|W|] - nu*p/2 * log(alpha) - nu/2 * log|Sigma|
-    #     - 1/(2*alpha) * tr(Sigma^{-1} E[W])
-
-    log_det_W_tilde <- determinant(W_tilde, logarithm = TRUE)$modulus
-
-    Q_k <- 0.5 * (nu_k - p - 1) * as.numeric(log_det_W_tilde) -
-           0.5 * nu_k * p * log(alpha_k) -
-           0.5 * nu_k * as.numeric(log_det_Sigma) -
-           0.5 * tr_term / alpha_k
-
-    Q_val <- Q_val + Q_k
+  for (study in internal_data$samples) {
+    completed <- .e_step_k(Sigma_ref, study, ridge)
+    Q_val <- Q_val - 0.5 * (study$nu * log_det_Sigma +
+                            sum(Sigma_inv * completed) / study$alpha_k)
   }
 
   as.numeric(Q_val)
@@ -777,17 +747,19 @@ em_map_one_step <- function(theta, S_list, nu, scale_method,
 #' Computes the symmetric square root of a positive semidefinite matrix.
 #'
 #' @param A Positive semidefinite matrix
-#' @param ridge Ridge parameter for numerical stability
+#' @param ridge Relative tolerance for negative eigenvalues caused by roundoff
 #'
 #' @return Square root matrix such that A = A_sqrt %*% A_sqrt
 #'
 #' @keywords internal
 matrix_sqrt <- function(A, ridge = 1e-8) {
   eig_decomp <- eigen(A, symmetric = TRUE)
-  eig_vals_sqrt <- sqrt(pmax(eig_decomp$values, ridge))
-  A_sqrt <- eig_decomp$vectors %*% diag(eig_vals_sqrt) %*%
-            t(eig_decomp$vectors)
-  A_sqrt
+  values <- eig_decomp$values
+  if (min(values) < -ridge * max(abs(values))) {
+    stop("A must be positive semidefinite.", call. = FALSE)
+  }
+  root <- sqrt(pmax(values, 0))
+  eig_decomp$vectors %*% diag(root, nrow = length(root)) %*% t(eig_decomp$vectors)
 }
 
 # Draw W ~ Wishart(nu, V) for every nu where the distribution exists (audit P7, T6 E):
@@ -795,7 +767,7 @@ matrix_sqrt <- function(A, ridge = 1e-8) {
 # integer nu < p (singular Wishart, X'X with nu rows). Otherwise there is none.
 .r_wishart <- function(nu, V, id = "") {
   p <- nrow(V)
-  if (nu >= p) return(stats::rWishart(1, nu, V)[, , 1])
+  if (nu >= p) return(matrix(stats::rWishart(1, nu, V), p, p))
   L <- t(chol(V))
   if (nu > p - 1) {
     A <- matrix(0, p, p)

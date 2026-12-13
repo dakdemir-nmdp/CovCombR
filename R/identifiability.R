@@ -117,9 +117,9 @@ identifiability_report <- function(S_list, n_factors = "auto") {
 
   id_sets <- lapply(S_list, function(S_k) {
     ids <- rownames(S_k)
-    if (is.null(ids)) {
+    if (is.null(ids) || !length(ids) || anyNA(ids) || any(ids == "") || anyDuplicated(ids)) {
       stop(
-        "Every element of S_list must have rownames identifying its variables.",
+        "Every element of S_list must have nonempty, unique rownames identifying its variables.",
         call. = FALSE
       )
     }
@@ -130,9 +130,7 @@ identifiability_report <- function(S_list, n_factors = "auto") {
   # indices here line up with the rows/columns of a fitted Sigma_hat.
   all_ids <- sort(unique(unlist(id_sets)))
   p <- length(all_ids)
-  if (p < 2L) {
-    stop("At least two distinct variables are required.", call. = FALSE)
-  }
+  if (p == 0L) stop("At least one distinct variable is required.", call. = FALSE)
   id_map <- stats::setNames(seq_len(p), all_ids)
 
   co_obs <- matrix(0L, p, p, dimnames = list(all_ids, all_ids))
@@ -176,7 +174,8 @@ identifiability_report <- function(S_list, n_factors = "auto") {
                     numeric(3L)))
     by_k <- data.frame(k = ks, cnt, row.names = NULL)
   } else {
-    kk <- if (.is_free_model(n_factors)) NULL else as.integer(n_factors)
+    kk <- if (.is_free_model(n_factors)) NULL else .positive_integer(n_factors, "n_factors")
+    if (!is.null(kk) && kk > p) stop("n_factors cannot exceed the number of variables.", call. = FALSE)
     status <- .ident_status(observed_sets, p, kk)
     dimnames(status) <- list(all_ids, all_ids)
   }
@@ -374,6 +373,25 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
 }
 
 
+# Probe the generic Jacobian away from special low-rank loading matrices.
+# Fix the generator and seed without altering the caller's RNG state.
+.generic_loadings <- function(p, k) {
+  previous_kind <- RNGkind()
+  had_seed <- exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)
+  if (had_seed) previous_seed <- get(".Random.seed", envir = .GlobalEnv)
+  on.exit({
+    do.call(RNGkind, as.list(previous_kind))
+    if (had_seed) {
+      assign(".Random.seed", previous_seed, envir = .GlobalEnv)
+    } else if (exists(".Random.seed", envir = .GlobalEnv, inherits = FALSE)) {
+      rm(".Random.seed", envir = .GlobalEnv)
+    }
+  })
+  set.seed(26507, kind = "Mersenne-Twister", normal.kind = "Inversion",
+           sample.kind = "Rejection")
+  matrix(stats::rnorm(p * k), p, k)
+}
+
 # -- Identification status of every entry (audit P8, T8) ------------------------
 #
 # Status of each entry of Sigma under the free model (k = NULL) or a k-factor model,
@@ -397,8 +415,9 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
 #   "not established"  k >= 2, neither: locally identified, but a second solution with the
 #                      same fit (overlap of rank k - 1, T8) is not excluded.
 # With fitted loadings `Lambda` (k >= 2), a study counts as a starting group only if
-# sigma_k(Lambda_O) / sigma_1(Lambda_O) >= tol, and an overlap only if the same ratio for
-# Lambda_I is >= tol; otherwise its entries are "not established". tol (1e-6) catches only
+# it passes the row-deletion check. Overlaps require numeric rank k under tol.
+# An entry without these sufficient conditions may remain "not established".
+# The default tolerance (1e-6) catches only
 # numerical rank deficiency: with sampling noise a rank-deficient true overlap and a
 # full-rank but ill-conditioned one give similar fitted ratios (both ~0.04 at nu = 100), so
 # no threshold separates them. The smallest ratio used is returned as an attribute.
@@ -420,6 +439,12 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
   diag(adj) <- FALSE
 
   if (k == 1L) {
+    active <- rep(TRUE, p)
+    if (!is.null(Lambda)) {
+      active <- abs(Lambda[, 1L]) > tol * max(abs(Lambda[, 1L]))
+      adj[!active, ] <- FALSE
+      adj[, !active] <- FALSE
+    }
     comp <- side <- integer(p)
     odd <- logical()
     for (v in seq_len(p)) if (!comp[v]) {
@@ -439,7 +464,14 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
     i <- U[, 1]; j <- U[, 2]
     obs_var <- diag(co)
     ok <- comp[i] == comp[j] & (odd[comp[i]] | side[i] != side[j]) & obs_var[i] & obs_var[j]
-    set_pair(U[ok, , drop = FALSE], "identified")
+    set_pair(U[ok & active[i] & active[j], , drop = FALSE], "identified")
+    if (!is.null(Lambda)) {
+      anchored <- rowSums(adj) > 0L
+      forced_zero <- !active & drop(co %*% anchored) > 0
+      set_pair(U[forced_zero[i] | forced_zero[j], , drop = FALSE], "identified")
+      weak <- !forced_zero[i] & !forced_zero[j] & (!anchored[i] | !anchored[j])
+      set_pair(U[weak, , drop = FALSE], "not established")
+    }
     return(st)
   }
 
@@ -447,7 +479,7 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
   E <- which(co & upper.tri(co), arr.ind = TRUE)
   loc <- rep(NA, nrow(U))
   if (as.numeric(nrow(E) + nrow(U)) * p * k <= max_jac) {
-    L <- matrix(sin(1.37 * seq_len(p * k) + 0.71) + 0.1 * cos(0.53 * seq_len(p * k)), p)
+    L <- .generic_loadings(p, k)
     grad <- function(P) {
       J <- matrix(0, nrow(P), p * k)
       for (f in seq_len(k)) {
@@ -476,7 +508,11 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
     if (ok) min_ratio <<- min(min_ratio, d[k] / d[1])
     ok
   }
-  groups <- Filter(function(o) length(o) >= 2L * k + 1L && full_rank(o), lapply(sets, unique))
+  groups <- Filter(function(o) {
+    length(o) >= 2L * k + 1L &&
+      (is.null(Lambda) || .has_row_deletion_rank(Lambda[o, , drop = FALSE], tol))
+  }, lapply(sets, unique))
+  for (group in groups) full_rank(group)
   changed <- length(groups) > 0L
   while (changed) {
     changed <- FALSE
@@ -512,6 +548,32 @@ print.covcomb_identifiability <- function(x, max_pairs = 10L, ...) {
   # (weak overlaps: the entries rest on a nearly rank-deficient overlap).
   if (!is.null(Lambda) && any(in_group)) attr(st, "min_overlap_ratio") <- min_ratio
   st
+}
+
+# A fitted anchor must satisfy a row-deletion condition. After dropping
+# any row, two disjoint rank-k submatrices suffice. A pivoted search is
+# conservative: failure with the chosen bases leaves identification unresolved.
+.has_row_deletion_rank <- function(Lambda, tol) {
+  k <- ncol(Lambda)
+  ids <- seq_len(nrow(Lambda))
+  if (length(ids) < 2L * k + 1L) return(FALSE)
+  full_rank <- function(rows) {
+    d <- svd(Lambda[rows, , drop = FALSE], 0, 0)$d
+    length(d) == k && d[1L] > 0 && d[k] >= tol * d[1L]
+  }
+  bases <- function(rows) {
+    pivots <- qr(t(Lambda[rows, , drop = FALSE]), LAPACK = TRUE)$pivot
+    first <- rows[pivots[seq_len(k)]]
+    rest <- setdiff(rows, first)
+    if (!full_rank(first)) return(integer())
+    pivots <- qr(t(Lambda[rest, , drop = FALSE]), LAPACK = TRUE)$pivot
+    second <- rest[pivots[seq_len(k)]]
+    if (!full_rank(second)) return(integer())
+    c(first, second)
+  }
+  anchors <- bases(ids)
+  length(anchors) > 0L &&
+    all(vapply(anchors, function(row) length(bases(ids[ids != row])) > 0L, logical(1)))
 }
 
 # Counts of the never-observed pairs by status.

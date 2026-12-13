@@ -34,7 +34,10 @@ test_that("a complete study with nu < p: auto returns finite criteria (T6 E)", {
   for (seed in c(65, 6)) {
     set.seed(seed); e <- make6(rspd6(5), list(1:5, 2:5), c(2, 20))
     a <- q6(fit_covcomb(e$S, e$nu, se_method = "none"))
-    expect_true(all(is.finite(a$ic_table$BIC)))
+    expect_true(all(is.finite(a$ic_table$BIC[a$ic_table$eligible])))
+    free <- a$ic_table[is.na(a$ic_table$n_factors), ]
+    expect_false(free$eligible)
+    expect_true(is.na(free$BIC))
   }
 })
 
@@ -52,7 +55,10 @@ test_that("a duplicated variable (singular S_k) gives finite, comparable log-lik
   # singular S_k although nu_k > |O_k| - 1: a data problem, so it is reported
   expect_warning(fit_covcomb(e$S, e$nu, n_factors = "free", se_method = "none"), "^Singular S_k")
   a <- q6(fit_covcomb(e$S, e$nu, se_method = "none"))
-  expect_true(all(is.finite(a$ic_table$BIC)))
+  expect_true(all(is.finite(a$ic_table$BIC[a$ic_table$eligible])))
+  free <- a$ic_table[is.na(a$ic_table$n_factors), ]
+  expect_false(free$eligible)
+  expect_true(is.na(free$BIC))
 })
 
 test_that("no Wishart density (nu <= p - 1, full-rank S): kernel used and recorded", {

@@ -263,7 +263,11 @@ test_that("compare_models works correctly", {
   expected_diff <- ll1 - ll2
 
   expect_equal(comparison$log_likelihood_diff, expected_diff)
-  expect_equal(comparison$chi_square_stat, -2 * expected_diff)
+  if (is.finite(comparison$p_value)) {
+    expect_equal(comparison$chi_square_stat, -2 * expected_diff)
+  } else {
+    expect_true(is.na(comparison$chi_square_stat))
+  }
   expect_true(comparison$favored_model %in% c("Model 1", "Model 2"))
   expect_true(comparison$strength %in% c("Very strong", "Strong", "Moderate", "Weak"))
 
@@ -371,7 +375,7 @@ test_that("Model comparison helpers avoid numerical underflow", {
   comparison <- compare_models(fit1, fit2)
 
   expect_true(is.finite(comparison$log_likelihood_diff))
-  expect_true(is.finite(comparison$chi_square_stat))
+  expect_identical(is.finite(comparison$chi_square_stat), is.finite(comparison$p_value))
   expect_true(comparison$favored_model %in% c("Model 1", "Model 2"))
 
   # AIC and BIC should also be computable

@@ -92,7 +92,9 @@ test_that("identifiability_report rejects malformed input", {
   expect_error(identifiability_report(list(a = S)), "rownames")
 
   one <- matrix(1, 1, 1, dimnames = list("v1", "v1"))
-  expect_error(identifiability_report(list(a = one)), "two distinct variables")
+  scalar <- identifiability_report(list(a = one), n_factors = "free")
+  expect_equal(scalar$n_total_pairs, 0)
+  expect_identical(scalar$status["v1", "v1"], "observed")
 })
 
 

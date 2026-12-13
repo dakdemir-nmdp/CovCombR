@@ -10,7 +10,7 @@ compute_aic(fit)
 \item{fit}{A fitted object of class "covcomb" from fit_covcomb()}
 }
 \value{
-Numeric value of AIC
+Numeric value of AIC, or \code{NA} for a detected unbounded likelihood.
 }
 \description{
 Compute Akaike Information Criterion (AIC) for a fitted covcomb model

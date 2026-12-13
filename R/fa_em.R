@@ -52,8 +52,8 @@ fit_fa_em <- function(S_list, nu, k,
   S_list <- v$S_list
   nu <- v$nu
 
-  k <- as.integer(k)
-  if (k < 1L) stop("k must be >= 1", call. = FALSE)
+  k <- .positive_integer(k, "k")
+  .validate_fit_control(control)
 
   # Set controls
   ctrl <- list(max_iter = 500L, tol = 1e-7, ridge = 1e-8, min_eigen = 1e-10,
@@ -123,9 +123,8 @@ fit_fa_em <- function(S_list, nu, k,
   psi_floor <- ctrl$psi_floor * v_num / v_den
   Psi_cur      <- pmax(diag(sigma_init) - rowSums(Lambda_cur^2), min_psi_init, psi_floor)
 
-  # Reconstruct starting Sigma from factor structure
+  # Positive unique variances keep the starting covariance positive definite.
   sigma_current <- Lambda_cur %*% t(Lambda_cur) + diag(Psi_cur, nrow = p)
-  sigma_current <- .project_to_pd(sigma_current, ctrl$min_eigen)
 
   # EM loop
   history <- data.frame(
@@ -202,9 +201,8 @@ fit_fa_em <- function(S_list, nu, k,
       if (.linear_convergence_check(inner_steps, tol_fa)$converged) break
     }
 
-    # Reconstruct Sigma from factor model
+    # Keep the covariance used in the objective on the factor model.
     sigma_new <- Lambda_cur %*% t(Lambda_cur) + diag(Psi_cur, nrow = p)
-    sigma_new <- .project_to_pd(sigma_new, ctrl$min_eigen)
 
     # ---- alpha given the factor Sigma (ECME; audit P5, T4 section 5, T7 section 8) ----
     if (internal_data$scale_method == "estimate") {
@@ -216,8 +214,7 @@ fit_fa_em <- function(S_list, nu, k,
       psi_floor     <- psi_floor * scaled$g
     }
 
-    denom      <- max(sqrt(sum(sigma_current[co_obs]^2)), .Machine$double.eps)
-    rel_change <- sqrt(sum((sigma_new - sigma_current)[co_obs]^2)) / denom
+    rel_change <- .relative_covariance_change(sigma_new, sigma_current, co_obs)
     if (internal_data$scale_method == "estimate") {
       alpha_new  <- vapply(internal_data$samples, function(s) s$alpha_k, numeric(1L))
       rel_change <- max(rel_change, max(abs(log(alpha_new) - log(alpha_old))))
@@ -381,7 +378,7 @@ fit_fa_em <- function(S_list, nu, k,
   }, add = TRUE)
   set.seed(ctrl$check_seed)
 
-  sd0 <- sqrt(pmax(diag(fit$Sigma_hat), .Machine$double.eps))
+  sd0 <- sqrt(pmax(diag(fit$Sigma_hat), .Machine$double.xmin))
   ctrl_sub <- control
   ctrl_sub$n_check_starts <- 0L
   fits <- list(fit)
@@ -400,7 +397,10 @@ fit_fa_em <- function(S_list, nu, k,
 
   lls <- vapply(fits, function(f) utils::tail(f$history$log_likelihood, 1L), numeric(1L))
   ll_tol <- ctrl$check_ll_tol
-  best <- which.max(lls)
+  conv <- vapply(fits, function(f) isTRUE(f$convergence$converged), logical(1L))
+  # Do not replace a converged fit with an unfinished iterate.
+  selectable <- if (conv[1L]) which(conv) else seq_along(fits)
+  best <- selectable[which.max(lls[selectable])]
   replaced <- lls[best] > lls[1L] + ll_tol
   if (replaced) {
     keep_check <- fit
@@ -413,13 +413,12 @@ fit_fa_em <- function(S_list, nu, k,
   top <- fits[lls >= lls[best] - ll_tol]
   arr <- vapply(top, function(f) f$Sigma_hat[ids, ids], matrix(0, p, p))
   spread <- apply(arr, c(1, 2), function(x) diff(range(x)))
-  sdb <- sqrt(pmax(diag(fit$Sigma_hat), .Machine$double.eps))
+  sdb <- sqrt(pmax(diag(fit$Sigma_hat), .Machine$double.xmin))
   rel <- spread / (sdb %o% sdb)
   nd <- rel > ctrl$check_tol
   dimnames(spread) <- dimnames(nd) <- list(ids, ids)
   n_nd <- sum(nd[upper.tri(nd, diag = TRUE)])
 
-  conv <- vapply(fits, function(f) isTRUE(f$convergence$converged), logical(1L))
   fit$start_check <- list(
     n_starts = length(fits),
     n_converged = sum(conv),

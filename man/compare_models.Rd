@@ -20,7 +20,8 @@ A list with components:
   \item{favored_model}{The model with the lower criterion ("Model 1" or "Model 2")}
   \item{strength}{From the criterion difference: > 10 "Very strong", 6 to 10
     "Strong", 2 to 6 "Moderate", otherwise "Weak" (Kass and Raftery, 1995, for BIC)}
-  \item{chi_square_stat}{LRT statistic 2*(ll_larger - ll_smaller); always non-negative}
+  \item{chi_square_stat}{Likelihood-ratio statistic for a regular nested comparison,
+    or \code{NA} when its chi-square reference is unavailable}
   \item{df}{Difference in identified parameters (\code{fit$n_params}); NA if equal}
   \item{p_value}{Chi-square p-value, only for nested pairs where the chi-square
     reference holds (see Details); NA otherwise}
@@ -29,10 +30,11 @@ A list with components:
 Compare two fitted covcomb models
 }
 \details{
-The raw log-likelihood always favours the larger of two nested models, so the
-favoured model is chosen by the information criterion.
+At the optimum the larger of two nested models has a likelihood at least
+as high as the smaller model. The favoured model is chosen by the information criterion.
 
-A p-value is given for (a) a factor model against the free model with the same
+For regular, converged, nested fits with a defined Wishart density, the test
+is available for (a) a factor model against the free model with the same
 scale method and (b) the same covariance model with \code{scale_method = "none"}
 against \code{"estimate"}. Degrees of freedom are the difference in identified
 dimension, which is smaller than the difference in counted parameters when some

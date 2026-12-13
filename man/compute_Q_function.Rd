@@ -20,6 +20,6 @@ Scalar value of Q function
 }
 \description{
 Computes the Q function Q(theta | theta_ref) = E[complete log-lik | obs, theta_ref]
-This is the expected complete-data log-likelihood.
+The expression omits terms constant in \code{theta}.
 }
 \keyword{internal}

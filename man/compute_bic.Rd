@@ -12,7 +12,7 @@ compute_bic(fit, nu)
 \item{nu}{Named numeric vector of degrees of freedom used in fitting}
 }
 \value{
-Numeric value of BIC
+Numeric value of BIC, or \code{NA} for a detected unbounded likelihood.
 }
 \description{
 Compute Bayesian Information Criterion (BIC) for a fitted covcomb model

@@ -258,7 +258,11 @@ test_that("CONSISTENCY: compute_aic/compute_bic penalize free model more than tr
   expect_lt(bic_k1, bic_free)
 
   comparison <- compare_models(fit_k1, fit_free)
-  expect_true(is.finite(comparison$p_value) || is.na(comparison$df))
+  if (is.finite(comparison$p_value)) {
+    expect_gte(comparison$chi_square_stat, 0)
+  } else {
+    expect_true(is.na(comparison$chi_square_stat))
+  }
 })
 
 # -- Standard error calibration (Monte Carlo over replicate datasets) -----

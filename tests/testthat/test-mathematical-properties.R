@@ -125,10 +125,11 @@ test_that("Handles poorly conditioned input gracefully", {
   S_list <- list(s1 = S1)
   nu_vec <- c(s1 = nu)
   
-  # Should warn about single sample (identifiability) but not crash
-  expect_warning({
-    fit <- fit_covcomb(S_list, nu_vec, se_method = "none")
-  }, "Only one sample provided")
+  # A single complete study identifies the free covariance.
+  expect_no_warning({
+    fit <- fit_covcomb(S_list, nu_vec, n_factors = "free", se_method = "none")
+  })
+  expect_equal(fit$Sigma_hat, S1)
   
   # Output should still be PD
   eig_vals <- eigen(fit$Sigma_hat, symmetric = TRUE, only.values = TRUE)$values
