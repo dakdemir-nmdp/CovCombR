@@ -1,3 +1,13 @@
+# CovCombR development
+
+- Correct generic factor dimension and local identification calculations at ranks five and above.
+- Report detectable unbounded free-model likelihoods separately from numerical convergence.
+- Validate covariance definiteness, whole-number ranks, iteration limits and BIC degrees of freedom.
+- Keep automatic selection diagnostics aligned with the returned multistart fit and flag failed candidates.
+- Preserve matrix dimensions in scalar bootstrap draws and omit scatter determinants from the SEM Hessian objective.
+- Use scale-relative convergence and retain the factor covariance in the likelihood calculations.
+- Suppress likelihood-ratio p-values when the fitted comparison fails the regularity checks.
+
 # CovCombR 1.8.0
 
 A full audit of the theory, the code and the documentation (November 2026). Several results of

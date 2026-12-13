@@ -18,7 +18,8 @@ fit_covcomb(
 }
 \arguments{
 \item{S_list}{Named list of sample covariance matrices (e.g., from \code{cov(X)}).
-Each matrix is a principal submatrix with row/column names identifying observed variables.}
+Each matrix is a positive semidefinite principal submatrix with row/column
+names identifying observed variables.}
 
 \item{nu}{Named numeric vector of degrees of freedom for each sample (for a sample
 covariance matrix, the sample size minus 1). A single sample may have fewer degrees of
@@ -60,7 +61,7 @@ together keep values determined by this start.}
     \code{\link{identifiability_report}}
   \item \code{bootstrap}: Optional list controlling bootstrap SE computation with elements:
     \itemize{
-      \item \code{B}: Number of bootstrap replicates (default: 200)
+      \item \code{B}: Number of bootstrap replicates (minimum: 2, default: 200)
       \item \code{seed}: Optional RNG seed for reproducibility
       \item \code{progress}: Logical; print simple progress updates if \code{TRUE}
       \item \code{verbose}: Logical; emit messages for failed replicates when \code{TRUE}
@@ -86,8 +87,9 @@ how the combined covariance is parameterized:
   \item \code{"auto"} (default): Automatically selects the number of factors by
         fitting models for \eqn{k = 1, 2, \ldots, k_{\max}} plus the unconstrained
         free-\eqn{\Sigma} model, then choosing the best by BIC (or AIC if
-        \code{control$ic = "AIC"}). The selected model and an \code{ic_table}
-        are returned. \strong{Recommended for most users.}
+        \code{control$ic = "AIC"}). Selection prefers converged candidates with
+        finite scores. If none converged, the result is provisional and a
+        warning is issued. Large problems may be better suited to explicit ranks.
   \item Integer \eqn{k \geq 1}: Fit a k-factor model
         \eqn{\Sigma = \Lambda\Lambda^\top + \Psi} with Rubin-Thayer EM.
         A factor model can determine covariances between variables never
@@ -147,7 +149,11 @@ Object of class \code{covcomb} containing:
     \item \code{condition_number}: Condition number of observed information (for diagnostics)
     \item \code{min_eigenvalue}: Smallest eigenvalue of observed information (for diagnostics)
   }}
-\item{convergence}{Convergence information (status, iterations, final change)}
+\item{convergence}{Convergence information (status, iterations, final change).
+  Free fits distinguish an observed boundary (\code{boundary}) and a detected
+  unbounded likelihood (\code{unbounded}). The \code{pooled_rank_deficient_sets} field
+  records observed sets with numerically deficient pooled scatter. A fit with an
+  unbounded likelihood has no fitted standard errors or max-det completion.}
 \item{history}{Iteration history data frame with columns:
   \itemize{
     \item \code{iteration}: Iteration number
@@ -165,10 +171,12 @@ Object of class \code{covcomb} containing:
   was fitted.}
 \item{ic_table}{Data frame comparing all candidate models when
   \code{n_factors = "auto"}, with columns \code{n_factors}, \code{loglik},
-  \code{n_params}, \code{AIC}, \code{BIC}, \code{converged},
+  \code{n_params}, \code{AIC}, \code{BIC}, \code{converged}, \code{eligible},
   \code{n_not_established} and \code{n_not_identified} (never-observed pairs
   the candidate does not determine; see \code{\link{identifiability_report}}),
-  \code{selected}. Candidates are marked, not excluded.}
+  \code{selected}. Nonfinite scores are excluded, and unconverged fits are
+  excluded when a converged candidate has a finite score.}
+\item{candidate_errors}{Named error messages from failed automatic candidates.}
 \item{call}{Matched call}
 }
 \description{

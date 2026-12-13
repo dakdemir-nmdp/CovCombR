@@ -148,7 +148,8 @@ fitted.covcomb <- function(object, ...) {
 #' the EM algorithm. Handles missing data patterns and heterogeneous scaling.
 #'
 #' @param S_list Named list of sample covariance matrices (e.g., from \code{cov(X)}).
-#'   Each matrix is a principal submatrix with row/column names identifying observed variables.
+#'   Each matrix is a positive semidefinite principal submatrix with row/column
+#'   names identifying observed variables.
 #' @param nu Named numeric vector of degrees of freedom for each sample (for a sample
 #'   covariance matrix, the sample size minus 1). A single sample may have fewer degrees of
 #'   freedom than variables (a singular input); what matters is that, for each sample's
@@ -185,7 +186,7 @@ fitted.covcomb <- function(object, ...) {
 #'       \code{\link{identifiability_report}}
 #'     \item \code{bootstrap}: Optional list controlling bootstrap SE computation with elements:
 #'       \itemize{
-#'         \item \code{B}: Number of bootstrap replicates (default: 200)
+#'         \item \code{B}: Number of bootstrap replicates (minimum: 2, default: 200)
 #'         \item \code{seed}: Optional RNG seed for reproducibility
 #'         \item \code{progress}: Logical; print simple progress updates if \code{TRUE}
 #'         \item \code{verbose}: Logical; emit messages for failed replicates when \code{TRUE}
@@ -209,8 +210,9 @@ fitted.covcomb <- function(object, ...) {
 #'     \item \code{"auto"} (default): Automatically selects the number of factors by
 #'           fitting models for \eqn{k = 1, 2, \ldots, k_{\max}} plus the unconstrained
 #'           free-\eqn{\Sigma} model, then choosing the best by BIC (or AIC if
-#'           \code{control$ic = "AIC"}). The selected model and an \code{ic_table}
-#'           are returned. \strong{Recommended for most users.}
+#'           \code{control$ic = "AIC"}). Selection prefers converged candidates with
+#'           finite scores. If none converged, the result is provisional and a
+#'           warning is issued. Large problems may be better suited to explicit ranks.
 #'     \item Integer \eqn{k \geq 1}: Fit a k-factor model
 #'           \eqn{\Sigma = \Lambda\Lambda^\top + \Psi} with Rubin-Thayer EM.
 #'           A factor model can determine covariances between variables never
@@ -323,7 +325,11 @@ fitted.covcomb <- function(object, ...) {
 #'     \item \code{condition_number}: Condition number of observed information (for diagnostics)
 #'     \item \code{min_eigenvalue}: Smallest eigenvalue of observed information (for diagnostics)
 #'   }}
-#' \item{convergence}{Convergence information (status, iterations, final change)}
+#' \item{convergence}{Convergence information (status, iterations, final change).
+#'   Free fits distinguish an observed boundary (\code{boundary}) and a detected
+#'   unbounded likelihood (\code{unbounded}). The \code{pooled_rank_deficient_sets} field
+#'   records observed sets with numerically deficient pooled scatter. A fit with an
+#'   unbounded likelihood has no fitted standard errors or max-det completion.}
 #' \item{history}{Iteration history data frame with columns:
 #'   \itemize{
 #'     \item \code{iteration}: Iteration number
@@ -341,10 +347,12 @@ fitted.covcomb <- function(object, ...) {
 #'   was fitted.}
 #' \item{ic_table}{Data frame comparing all candidate models when
 #'   \code{n_factors = "auto"}, with columns \code{n_factors}, \code{loglik},
-#'   \code{n_params}, \code{AIC}, \code{BIC}, \code{converged},
+#'   \code{n_params}, \code{AIC}, \code{BIC}, \code{converged}, \code{eligible},
 #'   \code{n_not_established} and \code{n_not_identified} (never-observed pairs
 #'   the candidate does not determine; see \code{\link{identifiability_report}}),
-#'   \code{selected}. Candidates are marked, not excluded.}
+#'   \code{selected}. Nonfinite scores are excluded, and unconverged fits are
+#'   excluded when a converged candidate has a finite score.}
+#' \item{candidate_errors}{Named error messages from failed automatic candidates.}
 #' \item{call}{Matched call}
 #'
 #' @section Understanding Outputs:
@@ -441,6 +449,10 @@ fit_covcomb <- function(S_list, nu,
                         unobserved = "na") {
   call <- match.call()
   if (identical(n_factors, "free")) n_factors <- NULL
+  if (!is.null(n_factors) && !identical(n_factors, "auto")) {
+    n_factors <- .positive_integer(n_factors, "n_factors")
+  }
+  .validate_fit_control(control)
   unobserved <- match.arg(unobserved, c("na", "maxdet", "start"))
 
   scale_method <- match.arg(scale_method, c("none", "estimate"))
@@ -464,7 +476,7 @@ fit_covcomb <- function(S_list, nu,
         unobserved = unobserved
       )
     } else {
-      k <- as.integer(n_factors)
+      k <- n_factors
       fa_result <- fit_fa_em(
         S_list = S_list, nu = nu, k = k,
         scale_method = scale_method,
@@ -609,7 +621,7 @@ fit_covcomb <- function(S_list, nu,
   }
 
   # Existence of a maximiser (T6)
-  .check_pooled_rank(internal_data)
+  rank_check <- .check_pooled_rank(internal_data)
 
   # Initialize
   sigma_current <- .initialize_sigma(internal_data, init_sigma)
@@ -637,7 +649,7 @@ fit_covcomb <- function(S_list, nu,
   rate <- NA_real_
   est_distance <- NA_real_
 
-  for (i in 1:ctrl$max_iter) {
+  for (i in seq_len(ctrl$max_iter)) {
     alpha_old <- vapply(internal_data$samples, function(s) s$alpha_k, numeric(1))
     # E-step
     w_tilde_list <- lapply(internal_data$samples, function(s) {
@@ -652,8 +664,7 @@ fit_covcomb <- function(S_list, nu,
     # Ensure PD
     sigma_new <- .project_to_pd(sigma_new, ctrl$min_eigen)
 
-    denom <- max(sqrt(sum(sigma_current[co_obs]^2)), .Machine$double.eps)
-    rel_change <- sqrt(sum((sigma_new - sigma_current)[co_obs]^2)) / denom
+    rel_change <- .relative_covariance_change(sigma_new, sigma_current, co_obs)
     if (scale_method == "estimate") {
       alpha_new <- vapply(internal_data$samples, function(s) s$alpha_k, numeric(1))
       rel_change <- max(rel_change, max(abs(log(alpha_new) - log(alpha_old))))
@@ -683,7 +694,7 @@ fit_covcomb <- function(S_list, nu,
   # Boundary: a singular observed block means no interior maximiser was found
   # (T3 section 5.3, T6). Not reported as convergence.
   boundary <- .on_boundary(sigma_current, internal_data, ctrl$min_eigen)
-  if (boundary) converged <- FALSE
+  if (boundary || rank_check$unbounded) converged <- FALSE
 
   # Format output
   Sigma_hat <- sigma_current
@@ -722,6 +733,11 @@ fit_covcomb <- function(S_list, nu,
   # never jointly observed. The free-Sigma log-likelihood is exactly flat in
   # every such entry, so its fitted value comes from init_sigma, not the data.
   unid <- .unidentified_from_coverage(coverage_mat, internal_data$all_ids)
+  if (rank_check$unbounded && unid$n > 0L && unobserved == "maxdet") {
+    warning("Max-det completion is unavailable for an unbounded fit. ",
+            "Never-observed entries are returned as NA.", call. = FALSE)
+    unobserved <- "na"
+  }
   identifiability <- list(
     n_unidentified_pairs = unid$n,
     n_total_pairs = unid$total,
@@ -736,8 +752,8 @@ fit_covcomb <- function(S_list, nu,
       sprintf(
         paste0(
           "%d of %d variable pairs (%.1f%%) are never jointly observed: %s. ",
-          "Under the free-Sigma model the observed-data log-likelihood does not ",
-          "depend on these entries. %s ",
+          "Under the free-Sigma model these entries are not identified because ",
+          "the observed-data log-likelihood does not depend on them. %s ",
           "A factor model (n_factors = \"auto\") may identify them; ",
           "identifiability_report() lists them all."
         ),
@@ -755,14 +771,6 @@ fit_covcomb <- function(S_list, nu,
   }
 
   # Convergence and boundary warnings (audit P4)
-  K <- length(S_list)
-  if (K == 1) {
-    warning("Only one sample provided. The model is not identifiable - ",
-      "unobserved variables will have arbitrary values. ",
-      "Consider providing multiple samples with overlapping variables.",
-      call. = FALSE
-    )
-  }
   if (boundary) {
     warning(
       "Sigma_hat is on the boundary: an observed block is singular to within min_eigen. ",
@@ -771,6 +779,9 @@ fit_covcomb <- function(S_list, nu,
       "the eigenvalue floor. Not reported as converged.",
       call. = FALSE
     )
+  } else if (rank_check$unbounded) {
+    warning("The free-model likelihood is unbounded in a pooled scatter null direction. ",
+            "The numerical iterate is not a maximum-likelihood estimate.", call. = FALSE)
   } else if (!converged) {
     warning(sprintf(paste0(
       "EM did not converge in %d iterations (last relative step %.2e, estimated ",
@@ -805,7 +816,9 @@ fit_covcomb <- function(S_list, nu,
       final_rel_change = rel_change,
       rate = rate,
       est_distance = est_distance,
-      boundary = boundary
+      boundary = boundary,
+      unbounded = rank_check$unbounded,
+      pooled_rank_deficient_sets = rank_check$deficient
     ),
     history = history,
     identifiability = identifiability,
@@ -822,19 +835,21 @@ fit_covcomb <- function(S_list, nu,
   result$loglik_singular_input <- attr(ll_final, "singular")
   .loglik_omitted_warning(result$loglik_singular_input)
 
-  result <- .attach_se(
-    result,
-    se_method = se_method,
-    S_list = S_list,
-    nu = nu,
-    scale_method = scale_method,
-    alpha_normalization = alpha_normalization,
-    init_sigma = init_sigma,
-    control = control,
-    ctrl = ctrl,
-    coverage_mat = coverage_mat,
-    n_factors = NULL
-  )
+  if (!rank_check$unbounded) {
+    result <- .attach_se(
+      result,
+      se_method = se_method,
+      S_list = S_list,
+      nu = nu,
+      scale_method = scale_method,
+      alpha_normalization = alpha_normalization,
+      init_sigma = init_sigma,
+      control = control,
+      ctrl = ctrl,
+      coverage_mat = coverage_mat,
+      n_factors = NULL
+    )
+  }
 
   # Entries for never-jointly-observed pairs (decision 2026-11-29): NA by
   # default, max-det completion on request, start values only if asked for.
@@ -1105,11 +1120,12 @@ fit_covcomb <- function(S_list, nu,
 # free-model likelihood; T_A singular in a direction whose support is a
 # subset of A can make the likelihood unbounded (necessary condition fails
 # when the support is exactly A, or a subset that no other study covers).
-# Warn rather than stop: the sufficient condition failing does not prove
-# that no maximiser exists.
+# A failed sufficient condition alone does not establish an unbounded likelihood.
+# The separate null-direction check records stronger evidence.
 .check_pooled_rank <- function(internal_data, rel_tol = 1e-10) {
   sets <- unique(lapply(internal_data$samples, function(s) sort(unname(s$O_k))))
   bad <- character()
+  unbounded <- FALSE
   for (A in sets) {
     TA <- matrix(0, length(A), length(A))
     for (s in internal_data$samples) {
@@ -1119,7 +1135,21 @@ fit_covcomb <- function(S_list, nu,
         TA <- TA + s$W_k[pos, pos, drop = FALSE] / s$alpha_k
       }
     }
-    ev <- eigen((TA + t(TA)) / 2, symmetric = TRUE, only.values = TRUE)$values
+    eig <- eigen(.symmetrize(TA), symmetric = TRUE)
+    ev <- eig$values
+    # A null direction can send one or more observed determinants to zero
+    # while all blocks that do not contain its support remain positive definite.
+    # Use a rounding-level threshold for this stronger diagnosis.
+    null <- which(abs(ev) <= 8 * .Machine$double.eps * length(A) * max(abs(ev)))
+    if (!unbounded && length(null)) {
+      outside <- Filter(function(O) !all(A %in% O), sets)
+      # A generic linear combination of null vectors has the union of their
+      # supports. Testing basis directions alone can miss an uncovered union.
+      magnitude <- sqrt(rowSums(eig$vectors[, null, drop = FALSE]^2))
+      support <- A[magnitude > 8 * .Machine$double.eps * length(A) * max(magnitude)]
+      unbounded <- length(support) > 0L &&
+        !any(vapply(outside, function(O) all(support %in% O), logical(1)))
+    }
     if (min(ev) <= rel_tol * max(abs(ev))) {
       bad <- c(bad, sprintf("{%s}", paste(internal_data$all_ids[A], collapse = ", ")))
     }
@@ -1134,10 +1164,44 @@ fit_covcomb <- function(S_list, nu,
       "centred within each study."),
       length(bad), if (length(bad) > 1) "s" else "", ex), call. = FALSE)
   }
-  invisible(bad)
+  invisible(list(deficient = bad, unbounded = unbounded))
 }
 
 # -- Input validation -------------------------------------------------------
+
+.positive_integer <- function(x, label) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) ||
+      x < 1 || x > .Machine$integer.max || x != trunc(x)) {
+    stop(sprintf("%s must be a positive integer.", label), call. = FALSE)
+  }
+  as.integer(x)
+}
+
+.validate_fit_control <- function(control) {
+  if (!is.list(control) || (length(control) &&
+      (is.null(names(control)) || anyNA(names(control)) ||
+       any(names(control) == "") || anyDuplicated(names(control))))) {
+    stop("control must be a named list with unique entries.", call. = FALSE)
+  }
+  if ("max_iter" %in% names(control)) .positive_integer(control$max_iter, "control$max_iter")
+  for (name in intersect(c("tol", "ridge", "min_eigen", "psi_floor",
+                            "check_tol", "check_ll_tol", "overlap_tol"), names(control))) {
+    value <- control[[name]]
+    lower_ok <- if (name %in% c("tol", "ridge", "check_tol", "check_ll_tol")) 0 else .Machine$double.xmin
+    if (!is.numeric(value) || length(value) != 1L || !is.finite(value) || value < lower_ok) {
+      stop(sprintf("control$%s must be a finite %s number.", name,
+                   if (lower_ok == 0) "nonnegative" else "positive"), call. = FALSE)
+    }
+  }
+  if ("n_check_starts" %in% names(control)) {
+    n <- control$n_check_starts
+    if (!is.numeric(n) || length(n) != 1L || !is.finite(n) ||
+        n < 0 || n > .Machine$integer.max || n != trunc(n)) {
+      stop("control$n_check_starts must be a nonnegative integer.", call. = FALSE)
+    }
+  }
+  invisible(NULL)
+}
 
 # Checks and normalises S_list and nu before any fitting. Returns the cleaned
 # inputs: matrices with columns ordered as rows and exact symmetry, nu reordered
@@ -1171,12 +1235,16 @@ fit_covcomb <- function(S_list, nu,
   if (length(bad_nu)) {
     stop(sprintf("Degrees of freedom for sample '%s' must be positive and finite.", bad_nu[1]), call. = FALSE)
   }
+  if (!is.finite(sum(nu))) stop("Total degrees of freedom must be finite.", call. = FALSE)
 
   for (id in sn) {
     S <- S_list[[id]]
     if (is.data.frame(S)) S <- as.matrix(S)
     if (!is.matrix(S) || !is.numeric(S)) {
       stop(sprintf("Study '%s': must be a numeric matrix.", id), call. = FALSE)
+    }
+    if (nrow(S) == 0L || ncol(S) == 0L) {
+      stop(sprintf("Study '%s': matrix must be nonempty.", id), call. = FALSE)
     }
     if (nrow(S) != ncol(S)) {
       stop(sprintf("Study '%s': matrix is %d x %d, must be square.", id, nrow(S), ncol(S)), call. = FALSE)
@@ -1208,7 +1276,15 @@ fit_covcomb <- function(S_list, nu,
     if (asym > sym_tol * max(abs(S))) {
       stop(sprintf("Study '%s': matrix is not symmetric (largest |S - t(S)| = %.3g).", id, asym), call. = FALSE)
     }
-    S_list[[id]] <- (S + t(S)) / 2
+    S <- .symmetrize(S)
+    # The shifted test admits roundoff on singular PSD scatter matrices and
+    # avoids modifying the covariance used by the likelihood.
+    check <- S / max(abs(S))
+    diag(check) <- diag(check) + sym_tol
+    if (is.null(tryCatch(chol(check), error = function(e) NULL))) {
+      stop(sprintf("Study '%s': matrix must be positive semidefinite.", id), call. = FALSE)
+    }
+    S_list[[id]] <- S
   }
   list(S_list = S_list, nu = nu)
 }
@@ -1232,6 +1308,10 @@ fit_covcomb <- function(S_list, nu,
     # Convert sample covariance to Wishart matrix: W = nu * S_samp
     # This allows the algorithm to work with E[W] = nu * Sigma
     W_k <- nu_k * S_k_samp
+    if (any(!is.finite(W_k))) {
+      stop(sprintf("Study '%s': multiplication by nu overflows its scatter matrix.", id),
+           call. = FALSE)
+    }
 
     list(
       id = id,
@@ -1505,7 +1585,7 @@ fit_covcomb <- function(S_list, nu,
     if (nrow(E) == 0L) {
       d <- p
     } else if (as.numeric(nrow(E)) * p * k <= 2e7) {
-      L <- matrix(sin(1.37 * seq_len(p * k) + 0.71) + 0.1 * cos(0.53 * seq_len(p * k)), p)
+      L <- .generic_loadings(p, k)
       J <- matrix(0, nrow(E), p * k)
       for (f in seq_len(k)) {
         J[cbind(seq_len(nrow(E)), E[, 1] + (f - 1) * p)] <- L[E[, 2], f]
@@ -1665,7 +1745,14 @@ fit_covcomb <- function(S_list, nu,
 }
 
 .symmetrize <- function(A) {
-  (A + t(A)) / 2
+  A / 2 + t(A) / 2
+}
+
+.relative_covariance_change <- function(new, old, observed) {
+  old <- old[observed]
+  new <- new[observed]
+  scale <- max(abs(old))
+  sqrt(sum(((new - old) / scale)^2)) / sqrt(sum((old / scale)^2))
 }
 
 .project_to_pd <- function(A, min_eigen = 1e-10) {
@@ -1723,7 +1810,7 @@ fit_covcomb <- function(S_list, nu,
 #' Compute Akaike Information Criterion (AIC) for a fitted covcomb model
 #'
 #' @param fit A fitted object of class "covcomb" from fit_covcomb()
-#' @return Numeric value of AIC
+#' @return Numeric value of AIC, or \code{NA} for a detected unbounded likelihood.
 #' @details
 #' AIC is computed as -2 * log_likelihood + 2 * k, where k is the number of
 #' identified parameters (\code{fit$n_params}): for the free model the entries of
@@ -1744,6 +1831,7 @@ compute_aic <- function(fit) {
   if (!inherits(fit, "covcomb")) {
     stop("fit must be an object of class 'covcomb'", call. = FALSE)
   }
+  if (isTRUE(fit$convergence$unbounded)) return(NA_real_)
   # Number of identified parameters (audit P6): see .n_params_identified().
   k <- .n_params(fit)
   ll <- tail(fit$history$log_likelihood, 1)
@@ -1755,7 +1843,7 @@ compute_aic <- function(fit) {
 #'
 #' @param fit A fitted object of class "covcomb" from fit_covcomb()
 #' @param nu Named numeric vector of degrees of freedom used in fitting
-#' @return Numeric value of BIC
+#' @return Numeric value of BIC, or \code{NA} for a detected unbounded likelihood.
 #' @details
 #' BIC is computed as -2 * log_likelihood + log(n) * k, where k is the number
 #' of identified parameters (see \code{compute_aic}) and n is the total sample size
@@ -1773,15 +1861,26 @@ compute_bic <- function(fit, nu) {
   if (!inherits(fit, "covcomb")) {
     stop("fit must be an object of class 'covcomb'", call. = FALSE)
   }
-  if (!is.numeric(nu) || is.null(names(nu))) {
-    stop("nu must be a named numeric vector", call. = FALSE)
+  if (!is.numeric(nu) || !length(nu) || is.null(names(nu)) ||
+      anyNA(names(nu)) || any(names(nu) == "") || anyDuplicated(names(nu)) ||
+      any(!is.finite(nu) | nu <= 0) || !is.finite(sum(nu))) {
+    stop("nu must be a named numeric vector of positive, finite degrees of freedom.", call. = FALSE)
   }
+  if (!is.null(fit$nu) && !.same_degrees_of_freedom(fit$nu, nu)) {
+    stop("nu must match the degrees of freedom used to fit the model.", call. = FALSE)
+  }
+  if (isTRUE(fit$convergence$unbounded)) return(NA_real_)
   # Number of identified parameters (audit P6): see .n_params_identified().
   k <- .n_params(fit)
   total_nu <- sum(nu)
   ll <- tail(fit$history$log_likelihood, 1)
   bic <- -2 * ll + log(total_nu) * k
   return(bic)
+}
+
+.same_degrees_of_freedom <- function(a, b) {
+  length(a) == length(b) && setequal(names(a), names(b)) &&
+    isTRUE(all(a == b[names(a)]))
 }
 
 #' Compare two fitted covcomb models
@@ -1795,15 +1894,17 @@ compute_bic <- function(fit, nu) {
 #'   \item{favored_model}{The model with the lower criterion ("Model 1" or "Model 2")}
 #'   \item{strength}{From the criterion difference: > 10 "Very strong", 6 to 10
 #'     "Strong", 2 to 6 "Moderate", otherwise "Weak" (Kass and Raftery, 1995, for BIC)}
-#'   \item{chi_square_stat}{LRT statistic 2*(ll_larger - ll_smaller); always non-negative}
+#'   \item{chi_square_stat}{Likelihood-ratio statistic for a regular nested comparison,
+#'     or \code{NA} when its chi-square reference is unavailable}
 #'   \item{df}{Difference in identified parameters (\code{fit$n_params}); NA if equal}
 #'   \item{p_value}{Chi-square p-value, only for nested pairs where the chi-square
 #'     reference holds (see Details); NA otherwise}
 #' @details
-#' The raw log-likelihood always favours the larger of two nested models, so the
-#' favoured model is chosen by the information criterion.
+#' At the optimum the larger of two nested models has a likelihood at least
+#' as high as the smaller model. The favoured model is chosen by the information criterion.
 #'
-#' A p-value is given for (a) a factor model against the free model with the same
+#' For regular, converged, nested fits with a defined Wishart density, the test
+#' is available for (a) a factor model against the free model with the same
 #' scale method and (b) the same covariance model with \code{scale_method = "none"}
 #' against \code{"estimate"}. Degrees of freedom are the difference in identified
 #' dimension, which is smaller than the difference in counted parameters when some
@@ -1825,6 +1926,10 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
     stop("Both fit1 and fit2 must be objects of class 'covcomb'", call. = FALSE)
   }
   criterion <- match.arg(criterion)
+  if (!is.null(fit1$nu) && !is.null(fit2$nu) &&
+      !.same_degrees_of_freedom(fit1$nu, fit2$nu)) {
+    stop("Both models must be fitted with the same degrees of freedom.", call. = FALSE)
+  }
 
   ll1 <- tail(fit1$history$log_likelihood, 1)
   ll2 <- tail(fit2$history$log_likelihood, 1)
@@ -1837,10 +1942,12 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
   }
   ic1 <- ic_of(fit1)
   ic2 <- ic_of(fit2)
+  if (!is.finite(ic1) || !is.finite(ic2)) {
+    stop("Both fits must have finite information criteria.", call. = FALSE)
+  }
   d_ic <- abs(ic1 - ic2)
   strength <- if (d_ic > 10) "Very strong" else if (d_ic > 6) "Strong" else if (d_ic > 2) "Moderate" else "Weak"
 
-  chi_square_stat <- 2 * abs(diff)
   k1 <- .n_params(fit1)
   k2 <- .n_params(fit2)
   df <- abs(k1 - k2)
@@ -1852,9 +1959,22 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
     (!is_factor(fit1) || identical(fit1$n_factors, fit2$n_factors))
   nested <- (xor(is_factor(fit1), is_factor(fit2)) && identical(sm(fit1), sm(fit2))) ||
     (same_cov_model && !identical(sm(fit1), sm(fit2)))
-  p_value <- if (nested && !is.na(df)) stats::pchisq(chi_square_stat, df = df, lower.tail = FALSE) else NA_real_
-  note <- if (nested) {
+  larger <- if (xor(is_factor(fit1), is_factor(fit2))) {
+    if (is_factor(fit1)) -1 else 1
+  } else if (sm(fit1) == "estimate") 1 else -1
+  signed_difference <- larger * diff
+  regular <- function(f) isTRUE(f$convergence$converged) &&
+    !length(f$convergence$heywood) && !isTRUE(f$convergence$boundary) &&
+    !isTRUE(f$convergence$unbounded) && !isTRUE(f$n_params_approximate) &&
+    !length(f$loglik_constant_omitted)
+  valid_test <- nested && !is.na(df) && regular(fit1) && regular(fit2) &&
+    signed_difference >= -sqrt(.Machine$double.eps)
+  chi_square_stat <- if (valid_test) 2 * max(signed_difference, 0) else NA_real_
+  p_value <- if (valid_test) stats::pchisq(chi_square_stat, df = df, lower.tail = FALSE) else NA_real_
+  note <- if (valid_test) {
     "Nested pair: chi-square p-value with df = difference in identified parameters."
+  } else if (nested) {
+    "Nested pair, but a regular converged likelihood-ratio test is unavailable."
   } else if (is_factor(fit1) && is_factor(fit2)) {
     "Two factor models: no chi-square p-value (not valid when the smaller model is true). Use the criterion."
   } else {
@@ -1889,6 +2009,7 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
   ic_method  <- match.arg(ic_method, c("BIC", "AIC"))
 
   candidates <- list()
+  failed <- character()
 
   # Candidates are fitted without the start check; it runs on the selected one.
   control_cand <- control
@@ -1908,7 +2029,10 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
                 alpha_normalization = alpha_normalization,
                 init_sigma = init_sigma,
                 control = control_cand)),
-      error = function(e) NULL
+      error = function(e) {
+        failed[paste0("k = ", kk)] <<- conditionMessage(e)
+        NULL
+      }
     )
     if (!is.null(fit_k)) {
       candidates[[length(candidates) + 1L]] <- fit_k
@@ -1932,7 +2056,10 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
         free_warnings <<- c(free_warnings, conditionMessage(w))
         invokeRestart("muffleWarning")
       }),
-    error = function(e) NULL
+    error = function(e) {
+      failed["free"] <<- conditionMessage(e)
+      NULL
+    }
   )
   if (!is.null(fit_free)) {
     fit_free$model    <- "free"
@@ -1941,7 +2068,12 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
   }
 
   if (length(candidates) == 0L) {
-    stop("All candidate models failed to fit.", call. = FALSE)
+    stop("All candidate models failed to fit: ",
+         paste(names(failed), failed, sep = ": ", collapse = " | "), call. = FALSE)
+  }
+  if (length(failed)) {
+    warning("Candidate models failed: ", paste(names(failed), collapse = ", "),
+            ". See fit$candidate_errors.", call. = FALSE)
   }
 
   # Build IC table
@@ -1961,7 +2093,13 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
 
   conv_vals <- vapply(candidates, function(fit) isTRUE(fit$convergence$converged), logical(1L))
 
-  best_idx <- which.min(ic_vals)
+  # An unbounded free likelihood is not a valid candidate, even if the
+  # numerical iterate produces a finite-looking information criterion.
+  eligible <- is.finite(ic_vals) &
+    !vapply(candidates, function(f) isTRUE(f$convergence$unbounded), logical(1L))
+  if (!any(eligible)) stop("No candidate has a finite information criterion.", call. = FALSE)
+  if (any(eligible & conv_vals)) eligible <- eligible & conv_vals
+  best_idx <- which(eligible)[which.min(ic_vals[eligible])]
 
   # A candidate that has not converged has a log-likelihood below its maximum, so its
   # criterion is too high (T10 section 7, item 4). It is flagged, not dropped.
@@ -1969,10 +2107,10 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
     lab <- ifelse(is.na(nf_vals), "free", paste0("k = ", nf_vals))
     warning(sprintf(paste0(
       "%d of %d candidate models did not converge (%s); their log-likelihoods are below the ",
-      "maximum and their %s too high, which biases the choice against them%s. See ic_table$converged; ",
-      "increase control$max_iter."),
+      "maximum and their %s may be too high%s. See ic_table$converged and ic_table$eligible. ",
+      "Increase control$max_iter."),
       sum(!conv_vals), length(conv_vals), paste(lab[!conv_vals], collapse = ", "), ic_method,
-      if (!conv_vals[best_idx]) "; the selected model is one of them" else ""), call. = FALSE)
+      if (!conv_vals[best_idx]) "; no finite candidate converged" else ""), call. = FALSE)
   }
 
   # Identification of the never-observed pairs under each candidate (audit P8, T8
@@ -1996,6 +2134,7 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
     AIC       = vapply(candidates, compute_aic, numeric(1L)),
     BIC       = vapply(candidates, function(f) compute_bic(f, nu), numeric(1L)),
     converged = conv_vals,
+    eligible = eligible,
     n_not_established = as.integer(id_cnt["n_not_established", ]),
     n_not_identified  = as.integer(id_cnt["n_not_identified", ]),
     selected  = seq_along(candidates) == best_idx,
@@ -2026,7 +2165,18 @@ compare_models <- function(fit1, fit2, criterion = c("BIC", "AIC")) {
     internal_data <- .preprocess_data(v$S_list, v$nu, scale_method, alpha_normalization)
     result <- .start_check(result, v$S_list, v$nu, result$n_factors, scale_method,
                            alpha_normalization, control, ctrl_chk, internal_data)
-    result$ic_table <- ic_table
+    ic_table$loglik[best_idx] <- utils::tail(result$history$log_likelihood, 1L)
+    ic_table$AIC[best_idx] <- compute_aic(result)
+    ic_table$BIC[best_idx] <- compute_bic(result, nu)
+    ic_table$converged[best_idx] <- isTRUE(result$convergence$converged)
+    if (ic_table$converged[best_idx]) ic_table$eligible <- ic_table$eligible & ic_table$converged
+    status <- .ident_status(sets_ix, p, result$n_factors,
+                           Lambda = result$Lambda_hat[ids_all, , drop = FALSE], tol = ov_tol)
+    counts <- .ident_counts(status)
+    ic_table$n_not_established[best_idx] <- counts[["n_not_established"]]
+    ic_table$n_not_identified[best_idx] <- counts[["n_not_identified"]]
   }
+  result$ic_table <- ic_table
+  result$candidate_errors <- failed
   result
 }

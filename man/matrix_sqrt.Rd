@@ -9,7 +9,7 @@ matrix_sqrt(A, ridge = 1e-08)
 \arguments{
 \item{A}{Positive semidefinite matrix}
 
-\item{ridge}{Ridge parameter for numerical stability}
+\item{ridge}{Relative tolerance for negative eigenvalues caused by roundoff}
 }
 \value{
 Square root matrix such that A = A_sqrt %*% A_sqrt
